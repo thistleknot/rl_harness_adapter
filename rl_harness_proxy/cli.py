@@ -52,8 +52,8 @@ def main(argv: list[str] | None = None) -> int:
     p_task.add_argument("--interval-minutes", type=int, default=15)
     p_task.add_argument("--bucket", default="opencode:tool_orch")
 
-    p_logs = sub.add_parser("import-logs", help="Import all Claude Code or Codex CLI session logs")
-    p_logs.add_argument("source", choices=["claude", "codex", "agy"])
+    p_logs = sub.add_parser("import-logs", help="Import Claude Code, Codex CLI, Antigravity, or all session logs")
+    p_logs.add_argument("source", choices=["claude", "codex", "agy", "all"])
     p_logs.add_argument("--bucket", default="opencode:tool_orch")
 
     p_svc = sub.add_parser("install-service", help="Register ONLOGON Windows Task Scheduler job for rl-proxy serve")
@@ -102,7 +102,11 @@ def main(argv: list[str] | None = None) -> int:
         if route is not None and route.status == "active":
             print(json.dumps({"status": "at_parity", "bucket": args.bucket}))
             return 0
-        stats = import_all_agy_transcripts(store, bucket_id=args.bucket)
+        stats = {
+            "agy": import_all_agy_transcripts(store, bucket_id=args.bucket),
+            "claude": import_all_sessions(store, "claude", bucket_id=args.bucket),
+            "codex": import_all_sessions(store, "codex", bucket_id=args.bucket),
+        }
         new_rows, replay_rows = sample_training_batch(
             store, args.bucket, min_new_rows=args.min_new_rows
         )
@@ -162,7 +166,13 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     if args.cmd == "import-logs":
-        if args.source == "agy":
+        if args.source == "all":
+            res = {
+                "agy": import_all_agy_transcripts(store, bucket_id=args.bucket),
+                "claude": import_all_sessions(store, "claude", bucket_id=args.bucket),
+                "codex": import_all_sessions(store, "codex", bucket_id=args.bucket),
+            }
+        elif args.source == "agy":
             res = import_all_agy_transcripts(store, bucket_id=args.bucket)
         else:
             res = import_all_sessions(store, args.source, bucket_id=args.bucket)
