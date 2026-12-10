@@ -199,3 +199,24 @@ def format_training_messages(
     if response.get("tool_calls"):
         assistant_msg["tool_calls"] = response["tool_calls"]
     return [*messages, assistant_msg]
+
+
+def slice_rollout_at_first_failure(
+    turns: list[dict[str, Any]],
+    first_fail_idx: int,
+    *,
+    gamma: float = 0.0,
+) -> list[dict[str, Any]]:
+    """KISS credit assignment for asymmetrical failed multi-turn rollouts.
+
+    Truncates turns after `first_fail_idx` (recovery noise after veering off track
+    is discarded) and assigns per-turn loss weight: `1.0` on the failing turn,
+    `0.0` on earlier valid turns by default (or `gamma**(first_fail_idx - t)`).
+    """
+    if not turns or first_fail_idx < 0 or first_fail_idx >= len(turns):
+        return []
+    kept = []
+    for idx, turn in enumerate(turns[: first_fail_idx + 1]):
+        weight = 1.0 if idx == first_fail_idx else (gamma ** (first_fail_idx - idx) if gamma > 0.0 else 0.0)
+        kept.append({**turn, "loss_weight": weight})
+    return kept

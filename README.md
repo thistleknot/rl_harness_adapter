@@ -11,8 +11,16 @@ Windows-native OpenAI-compatible proxy that sits between coding harnesses (`open
 - **Information-Theoretic LoRA Rank Selection (`rl_harness_proxy/trainer.py`):** `measure_dataset_bits` + `estimate_min_lora_rank` select the minimum rank from dataset surprise in bits (`..\rl_v2\docs\references\rank.md`).
 - **Conservative GPU VRAM Guard (`rl_harness_proxy/vram_guard.py`):** Targets `<= 6.0 GiB` process VRAM (`gradient_checkpointing` + completion-only logit slicing), enforces a `14.0 GiB` hard ceiling, and pauses `900s` (up to `3` attempts) if projected usage exceeds `16.0 GiB`.
 - **PEFT -> GGUF LoRA Conversion (`rl_harness_proxy/gguf_lora.py`):** Converts trained PEFT adapters to `adapter.gguf` using the local Hugging Face cache (`HF_HUB_CACHE`) and vendored `llama.cpp` converter for serving via `llama-server --lora`.
-- **Cross-Harness `agy` Importer (`rl_harness_proxy/agy_importer.py`):** Translates Antigravity `transcript.jsonl` tool calls (`read_file`, `write_file`, `edit_file`, `run_command`, `grep_search`, `find_by_name`) into `opencode`-schema trajectories.
+- **Cross-Harness Off-Policy Log Translators (`rl_harness_proxy/agy_importer.py`):** Supports off-policy learning from external conversation logs with verifiers. Translates Antigravity (`agy` `transcript.jsonl`) tool calls (`read_file`, `write_file`, `edit_file`, `run_command`, `grep_search`, `find_by_name`) into `opencode`-schema trajectories; designed with per-harness adapters so `codex` and `claude` log translators plug into the same `ProxyStore` + verifier pipeline.
+- **KISS Asymmetrical Rollout Credit (`rl_harness_proxy/trace_filter.py`):** `slice_rollout_at_first_failure` truncates failed multi-turn rollouts at the first failing turn (discarding post-failure noise) and masks valid earlier turns (`loss_weight = 0.0`, or optional `gamma` decay) so earlier good volleys are not penalized.
 - **Leak-Free Parity Gate & Atomic Swap (`rl_harness_proxy/evaluator.py`, `consolidator.py`):** Evaluates on pinned `eval_slice_items` (`is_held_out = 1`, `trained_on = 0`), discards regressing candidates, and promotes `shadow` -> `active` at `parity_thresh`.
+
+## References & Credits
+
+Built on the **Hugging Face Harness Adapters** methodology:
+- [Harness Adapters](https://huggingface.co/blog/harness-hub/harness-adapters) (`harness-hub/harness-adapters` — `Repo2RLEnvs`, `safeagents`, per-harness LoRAs)
+- [Harness Adapters at Scale](https://huggingface.co/blog/harness-adapters-at-scale) (`AsyncGRPOTrainer`, cross-harness super-adapters)
+- [Harness Adapters for All](https://huggingface.co/blog/harness-adapters-for-all) (task-difficulty qualification, token-efficiency gains)
 
 ## How to Run (Windows Python 3.10)
 

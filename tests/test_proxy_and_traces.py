@@ -17,7 +17,11 @@ from rl_harness_proxy.evaluator import evaluate_held_out_parity
 from rl_harness_proxy.gguf_lora import convert_peft_to_gguf_lora
 from rl_harness_proxy.proxy import ProxyConfig, assemble_sse_chunks, create_app
 from rl_harness_proxy.store import ProxyStore
-from rl_harness_proxy.trace_filter import analyze_response_trace, format_training_messages
+from rl_harness_proxy.trace_filter import (
+    analyze_response_trace,
+    format_training_messages,
+    slice_rollout_at_first_failure,
+)
 from rl_harness_proxy.trainer import (
     build_training_records,
     compute_dpo_loss_from_logprobs,
@@ -511,3 +515,15 @@ def test_offline_dpo_kto_and_organic_pairs(tmp_path: Path) -> None:
     assert len(pairs) == 1
     assert "Right fix" in pairs[0]["winner"]["messages"][-1]["content"]
     assert "Wrong guess" in pairs[0]["loser"]["messages"][-1]["content"]
+
+
+def test_slice_rollout_at_first_failure() -> None:
+    turns = [{"t": 0}, {"t": 1}, {"t": 2}, {"t": 3}, {"t": 4}]
+    # Fails at index 2 (3rd volley): turns 3, 4 truncated; turns 0, 1 get 0.0 weight
+    sliced = slice_rollout_at_first_failure(turns, first_fail_idx=2)
+    assert [t["t"] for t in sliced] == [0, 1, 2]
+    assert [t["loss_weight"] for t in sliced] == [0.0, 0.0, 1.0]
+
+    # With gamma decay=0.5: t=0 -> 0.25, t=1 -> 0.5, t=2 -> 1.0
+    decayed = slice_rollout_at_first_failure(turns, first_fail_idx=2, gamma=0.5)
+    assert [t["loss_weight"] for t in decayed] == [0.25, 0.5, 1.0]
