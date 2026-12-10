@@ -5,42 +5,73 @@ A Windows-native OpenAI-compatible inference proxy and wake/sleep RL pipeline th
 ```mermaid
 flowchart LR
     H["Harnesses (opencode, pi, hermes)"] --> P["rl-proxy (:4010)"]
-    P -->|shadow / oracle_only| OR["OpenRouter Oracle"]
-    P -->|active| LS["llama-server --lora (Local 4B GGUF)"]
+    P -->|shadow / oracle_only| OR["Oracle (OpenRouter / LiteLLM / Custom OpenAI API)"]
+    P -->|active| LS["Local Server (llama-server --lora or Ollama base)"]
     P -.-> DB[("SQLite Trajectory Store")]
+    LOGS["Offline Logs (agy / codex / claude)"] -->|import + verify| DB
     H -->|POST /v1/outcomes| DB
     DB -->|idle + <=6GB VRAM| TR["Hybrid GRPO / DPO / KTO + KL"]
     TR -->|PEFT -> GGUF| EV["Held-Out Parity Gate"]
     EV -->|promote| LS
 ```
 
+## Quickstart (Windows Python 3.10)
+
+### 1. Verify Installation
+```powershell
+C:\Users\user\py310\Scripts\python.exe -m pytest -v
+```
+
+### 2. Start the Proxy (Pick Your Local + Off-Policy Mode)
+
+**Option A — LiteLLM-hosted (or any OpenAI-compatible) Oracle + Local `llama-server` (supports LoRA):**
+```powershell
+# 1. Start llama-server with your base GGUF (and optional --lora adapter.gguf)
+C:\Users\user\llama.cpp-bin\llama-server.exe -m path\to\Kestrel-4B-Coder-Q4_K_M.gguf --port 18089 -ngl 99 -c 8192 --jinja
+
+# 2. Start rl-proxy pointing local -> llama-server and oracle -> LiteLLM (or any OpenAI-compatible endpoint)
+$env:LITELLM_API_KEY = "sk-..."
+C:\Users\user\py310\Scripts\python.exe -m rl_harness_proxy.cli serve --port 4010 `
+  --local-url http://127.0.0.1:18089/v1/chat/completions `
+  --oracle-url http://127.0.0.1:4000/v1/chat/completions `
+  --oracle-model party-oracle `
+  --oracle-api-key-env LITELLM_API_KEY
+```
+
+**Option B — Default OpenRouter Oracle + Local Ollama (base GGUF only, no LoRA hot-swap):**
+```powershell
+# Uses OPENROUTER_API_KEY and http://127.0.0.1:11434/v1/chat/completions by default
+C:\Users\user\py310\Scripts\python.exe -m rl_harness_proxy.cli serve --port 4010
+```
+> **Note on Ollama vs. `llama-server`:** Ollama `0.40.21` dropped `ADAPTER` support in `Modelfile`. Use **Ollama** for base-model serving or **llama-server (`--lora`)** to serve trained `adapter.gguf` checkpoints.
+
+**Option C — Offline Conversation Logs (No Live Oracle Endpoint Needed):**
+```powershell
+# Import verified Antigravity (agy) transcript.jsonl turns (codex/claude adapters follow the same schema)
+C:\Users\user\py310\Scripts\python.exe -m rl_harness_proxy.cli import-agy path\to\transcript.jsonl
+```
+
+### 3. Connect Your Harness
+- **`opencode` & `pi`:** Managed via `~/.harness/adapter.py --target opencode` and `--target pi` (projects `rl-proxy-outcomes.js` / `rl-proxy-outcomes.ts` and registers `rl-proxy` at `http://127.0.0.1:4010/h/opencode/v1`).
+- **`hermes`:** Point `hermes chat --base-url http://127.0.0.1:4010/h/hermes/v1 --api-key local-proxy`.
+
+### 4. Inspect Status & Run Hybrid GRPO Parity Eval
+```powershell
+C:\Users\user\py310\Scripts\python.exe -m rl_harness_proxy.cli status
+C:\Users\user\py310\Scripts\python.exe scripts/run_hybrid_grpo_parity.py
+```
+
 ## Features
 
 | Capability | What It Does | Module |
 |---|---|---|
-| **Multi-Harness Routing & SSE** | Routes per-bucket traffic (`shadow` -> OpenRouter, `active` -> local GGUF) and logs assembled streamed `reasoning_content` + `tool_calls`. | [proxy.py](rl_harness_proxy/proxy.py) |
+| **Multi-Harness Routing & SSE** | Routes per-bucket traffic (`shadow` -> OpenAI-compatible oracle, `active` -> local GGUF) and logs assembled streamed `reasoning_content` + `tool_calls`. | [proxy.py](rl_harness_proxy/proxy.py) |
 | **Autonomous Harness Plugins** | Projects outcome hooks into `opencode` (`rl-proxy-outcomes.js`) and `pi` (`rl-proxy-outcomes.ts`) via `~/.harness/adapter.py`. | [integrations/](integrations/) |
 | **Reasoning & Image-Safe Filtering** | Preserves `<think>` + `tool_calls`, rejects malformed schemas/loops, truncates failed multi-turn rollouts at first error (`slice_rollout_at_first_failure`), and normalizes multimodal `image_url` inputs. | [trace_filter.py](rl_harness_proxy/trace_filter.py) |
 | **Off-Policy & Hybrid RL** | Supports Hybrid Off/On-Policy GRPO (Schulman k3 KL), Offline DPO, Zero-Rollout KTO, and Organic `(y_w, y_l)` session pairing. | [trainer.py](rl_harness_proxy/trainer.py) |
 | **Cross-Harness Log Translators** | Imports external conversation logs with verifiers (`agy` implemented; extensible adapters for `codex` and `claude`). | [agy_importer.py](rl_harness_proxy/agy_importer.py) |
 | **Auto-Rank & <=6 GB VRAM Guard** | Selects minimum LoRA rank from dataset surprise in bits (`rank.md`), targets `<= 6 GB` VRAM (`14 GB` ceiling, `900s x 3` retry on contention). | [vram_guard.py](rl_harness_proxy/vram_guard.py) |
 | **GGUF Export & Parity Gate** | Converts PEFT LoRA to `adapter.gguf` for `llama-server --lora` and promotes only on leak-free held-out parity. | [gguf_lora.py](rl_harness_proxy/gguf_lora.py), [evaluator.py](rl_harness_proxy/evaluator.py) |
-
-## Quick Start (Windows Python 3.10)
-
-```powershell
-# Run tests and verify SDD deliverables
-C:\Users\user\py310\Scripts\python.exe -m pytest -v
-C:\Users\user\py310\Scripts\python.exe C:\Users\user\.agents\skills\sw-design\scripts\verify_deliverables.py .
-
-# Start the proxy and inspect status / GPU VRAM
-C:\Users\user\py310\Scripts\python.exe -m rl_harness_proxy.cli serve --port 4010
-C:\Users\user\py310\Scripts\python.exe -m rl_harness_proxy.cli status
-
-# Import Antigravity logs or run Hybrid GRPO parity evaluation
-C:\Users\user\py310\Scripts\python.exe -m rl_harness_proxy.cli import-agy path\to\transcript.jsonl
-C:\Users\user\py310\Scripts\python.exe scripts/run_hybrid_grpo_parity.py
-```
 
 ## Observed Parity Results (`Kestrel-4B-Coder-Q4_K_M.gguf`)
 

@@ -21,8 +21,10 @@ class ProxyConfig:
     """Runtime configuration for the proxy server."""
     db_path: str = "harness_router.db"
     local_url: str = "http://127.0.0.1:11434/v1/chat/completions"
+    local_model_override: str = ""
     openrouter_url: str = "https://openrouter.ai/api/v1/chat/completions"
     openrouter_api_key: str = ""
+    oracle_model_override: str = ""
     held_out_rate: float = 0.10
     default_harness: str = "opencode"
 
@@ -156,7 +158,7 @@ def create_app(config: ProxyConfig | None = None, store: ProxyStore | None = Non
         if use_local:
             target_url = cfg.local_url
             upstream_headers: dict[str, str] = {"Content-Type": "application/json"}
-            upstream_payload["model"] = route.gguf_ref
+            upstream_payload["model"] = cfg.local_model_override or route.gguf_ref
             provider = "local"
             terms_eligible = True
         else:
@@ -166,7 +168,7 @@ def create_app(config: ProxyConfig | None = None, store: ProxyStore | None = Non
                 "Authorization": f"Bearer {api_key}",
                 "Content-Type": "application/json",
             }
-            upstream_payload["model"] = route.oracle_model_id
+            upstream_payload["model"] = cfg.oracle_model_override or route.oracle_model_id
             provider = "openrouter"
             terms_eligible = route.allows_output_training
 

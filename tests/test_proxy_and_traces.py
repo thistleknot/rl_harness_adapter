@@ -552,3 +552,38 @@ def test_multimodal_image_url_handling() -> None:
     assert isinstance(formatted[0]["content"], str)
     assert "[image]" in formatted[0]["content"]
     assert "AAAABBBB" not in formatted[0]["content"]
+
+
+def test_custom_oracle_override_routing(tmp_path: Path, monkeypatch) -> None:
+    import httpx
+
+    captured: dict = {}
+
+    class _FakeResp:
+        status_code = 200
+        def json(self):
+            return {"choices": [{"message": {"role": "assistant", "content": "ok"}}], "usage": {"prompt_tokens": 1, "completion_tokens": 1}}
+
+    class _FakeClient:
+        def __init__(self, *a, **kw): pass
+        async def __aenter__(self): return self
+        async def __aexit__(self, *a): return False
+        async def post(self, url, json=None, headers=None):
+            captured["url"] = url
+            captured["model"] = json.get("model")
+            captured["auth"] = headers.get("Authorization")
+            return _FakeResp()
+
+    monkeypatch.setattr(httpx, "AsyncClient", _FakeClient)
+    cfg = ProxyConfig(
+        db_path=str(tmp_path / "litellm.db"),
+        openrouter_url="http://127.0.0.1:4000/v1/chat/completions",
+        openrouter_api_key="litellm-test-key",
+        oracle_model_override="party-oracle",
+    )
+    client = TestClient(create_app(cfg))
+    r = client.post("/h/opencode/v1/chat/completions", json={"model": "ignored", "messages": [{"role": "user", "content": "hi"}]})
+    assert r.status_code == 200
+    assert captured["url"] == "http://127.0.0.1:4000/v1/chat/completions"
+    assert captured["model"] == "party-oracle"
+    assert captured["auth"] == "Bearer litellm-test-key"

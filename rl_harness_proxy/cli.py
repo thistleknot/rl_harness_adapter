@@ -20,7 +20,14 @@ def main(argv: list[str] | None = None) -> int:
     p_serve = sub.add_parser("serve", help="Start the OpenAI-compatible proxy server")
     p_serve.add_argument("--host", default="127.0.0.1")
     p_serve.add_argument("--port", type=int, default=4010)
-    p_serve.add_argument("--local-url", default="http://127.0.0.1:11434/v1/chat/completions")
+    p_serve.add_argument("--local-url", default="http://127.0.0.1:11434/v1/chat/completions",
+                         help="Local inference endpoint (llama-server for LoRA, or Ollama for base GGUF)")
+    p_serve.add_argument("--local-model", default="", help="Override local model ID")
+    p_serve.add_argument("--oracle-url", default="https://openrouter.ai/api/v1/chat/completions",
+                         help="OpenAI-compatible oracle endpoint (OpenRouter, LiteLLM, etc.)")
+    p_serve.add_argument("--oracle-model", default="", help="Override oracle model ID (e.g. party-oracle)")
+    p_serve.add_argument("--oracle-api-key-env", default="OPENROUTER_API_KEY",
+                         help="Env var holding the oracle Bearer token")
 
     p_agy = sub.add_parser("import-agy", help="Import Antigravity transcript.jsonl into SQLite")
     p_agy.add_argument("transcript", type=Path, help="Path to transcript.jsonl")
@@ -36,7 +43,10 @@ def main(argv: list[str] | None = None) -> int:
         cfg = ProxyConfig(
             db_path=args.db,
             local_url=args.local_url,
-            openrouter_api_key=os.environ.get("OPENROUTER_API_KEY", ""),
+            local_model_override=args.local_model,
+            openrouter_url=args.oracle_url,
+            openrouter_api_key=os.environ.get(args.oracle_api_key_env, ""),
+            oracle_model_override=args.oracle_model,
         )
         uvicorn.run(create_app(cfg), host=args.host, port=args.port)
         return 0
