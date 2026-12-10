@@ -1,0 +1,201 @@
+"""Reasoning trace extraction, tool-schema validation, and training-sample formatting.
+
+Implements the solid-reasoning-trace contract:
+- Preserves reasoning_content / <think>...</think> blocks alongside tool_calls.
+- Rejects unclosed <think> blocks, degenerate repetition, and runaway reasoning bloat.
+- Validates tool_calls against request tools and HarnessConfig declared_tools_json (REQ-7, REQ-19).
+- Normalizes verified turns into assistant-only-masked training examples.
+"""
+from __future__ import annotations
+
+import json
+import re
+from dataclasses import dataclass
+from typing import Any
+
+THINK_RE = re.compile(r"<think>(.*?)</think>", re.DOTALL)
+
+
+@dataclass(frozen=True)
+class TraceAnalysis:
+    """Inspection result for a single assistant response."""
+    reasoning_text: str
+    reasoning_chars: int
+    has_valid_reasoning: bool
+    tool_call_count: int
+    tool_valid: bool
+    rejection_reason: str | None = None
+
+
+def extract_reasoning_and_body(message: dict[str, Any]) -> tuple[str, str, bool]:
+    """Extract (reasoning_text, clean_content, has_unclosed_think) from an assistant message."""
+    content = message.get("content") or ""
+    if not isinstance(content, str):
+        content = json.dumps(content, ensure_ascii=False)
+
+    reasoning = (
+        message.get("reasoning_content")
+        or message.get("reasoning")
+        or ""
+    )
+    if not isinstance(reasoning, str):
+        reasoning = str(reasoning)
+
+    has_open = "<think>" in content
+    has_close = "</think>" in content
+    if has_open and not has_close:
+        return reasoning.strip(), content, True
+
+    matches = THINK_RE.findall(content)
+    if matches:
+        inline_reasoning = "\n".join(m.strip() for m in matches if m.strip())
+        if not reasoning:
+            reasoning = inline_reasoning
+        content = THINK_RE.sub("", content).strip()
+
+    return reasoning.strip(), content, False
+
+
+def has_degenerate_repetition(text: str, min_repeats: int = 6) -> bool:
+    """Detect looping lines in reasoning or output."""
+    if not text:
+        return False
+    lines = [ln.strip() for ln in text.splitlines() if len(ln.strip()) >= 20]
+    if len(lines) < min_repeats:
+        return False
+    counts: dict[str, int] = {}
+    for ln in lines:
+        counts[ln] = counts.get(ln, 0) + 1
+        if counts[ln] >= min_repeats:
+            return True
+    return False
+
+
+def validate_tool_calls(
+    request_tools: list[dict[str, Any]] | None,
+    response_message: dict[str, Any],
+    harness_declared_tools: list[str] | None = None,
+) -> tuple[bool, int, str | None]:
+    """Validate request tools against harness config and response tool_calls against request tools.
+
+    Returns (tool_valid, tool_call_count, reason).
+    """
+    req_tool_names: set[str] = set()
+    for t in request_tools or []:
+        fn = t.get("function") if isinstance(t, dict) else None
+        if isinstance(fn, dict) and isinstance(fn.get("name"), str):
+            req_tool_names.add(fn["name"])
+
+    if harness_declared_tools:
+        allowed = set(harness_declared_tools)
+        undeclared = req_tool_names - allowed
+        if undeclared:
+            return False, len(response_message.get("tool_calls") or []), f"undeclared_request_tools:{sorted(undeclared)}"
+
+    tool_calls = response_message.get("tool_calls")
+    if not tool_calls:
+        return True, 0, None
+    if not isinstance(tool_calls, list):
+        return False, 0, "tool_calls_not_list"
+
+    for tc in tool_calls:
+        if not isinstance(tc, dict):
+            return False, len(tool_calls), "tool_call_not_dict"
+        fn = tc.get("function")
+        if not isinstance(fn, dict):
+            return False, len(tool_calls), "missing_function_obj"
+        name = fn.get("name")
+        if not isinstance(name, str) or not name:
+            return False, len(tool_calls), "missing_tool_name"
+        if req_tool_names and name not in req_tool_names:
+            return False, len(tool_calls), f"unknown_tool:{name}"
+        raw_args = fn.get("arguments", "{}")
+        if isinstance(raw_args, str):
+            try:
+                parsed = json.loads(raw_args) if raw_args.strip() else {}
+            except json.JSONDecodeError:
+                return False, len(tool_calls), f"invalid_json_args:{name}"
+            if not isinstance(parsed, dict):
+                return False, len(tool_calls), f"args_not_object:{name}"
+        elif not isinstance(raw_args, dict):
+            return False, len(tool_calls), f"args_invalid_type:{name}"
+
+    return True, len(tool_calls), None
+
+
+def analyze_response_trace(
+    request_payload: dict[str, Any],
+    response_message: dict[str, Any],
+    harness_declared_tools: list[str] | None = None,
+    max_reasoning_chars: int = 24000,
+) -> TraceAnalysis:
+    """Analyze reasoning quality and tool-call validity for a completed turn."""
+    reasoning, _, unclosed = extract_reasoning_and_body(response_message)
+    tool_valid, tool_count, tool_err = validate_tool_calls(
+        request_payload.get("tools"),
+        response_message,
+        harness_declared_tools=harness_declared_tools,
+    )
+
+    if unclosed:
+        return TraceAnalysis(
+            reasoning_text=reasoning,
+            reasoning_chars=len(reasoning),
+            has_valid_reasoning=False,
+            tool_call_count=tool_count,
+            tool_valid=tool_valid,
+            rejection_reason="unclosed_think_tag",
+        )
+    if len(reasoning) > max_reasoning_chars:
+        return TraceAnalysis(
+            reasoning_text=reasoning,
+            reasoning_chars=len(reasoning),
+            has_valid_reasoning=False,
+            tool_call_count=tool_count,
+            tool_valid=tool_valid,
+            rejection_reason="reasoning_exceeds_budget",
+        )
+    if has_degenerate_repetition(reasoning):
+        return TraceAnalysis(
+            reasoning_text=reasoning,
+            reasoning_chars=len(reasoning),
+            has_valid_reasoning=False,
+            tool_call_count=tool_count,
+            tool_valid=tool_valid,
+            rejection_reason="degenerate_reasoning_loop",
+        )
+
+    # A trace is reasoning-valid if it either has non-empty clean reasoning
+    # OR is a direct non-reasoning turn without broken tags/loops.
+    return TraceAnalysis(
+        reasoning_text=reasoning,
+        reasoning_chars=len(reasoning),
+        has_valid_reasoning=True,
+        tool_call_count=tool_count,
+        tool_valid=tool_valid,
+        rejection_reason=tool_err,
+    )
+
+
+def format_training_messages(
+    messages_json: str,
+    response_json: str,
+    require_reasoning: bool = False,
+) -> list[dict[str, Any]] | None:
+    """Build normalized chat messages preserving <think>...</think> in the final assistant turn."""
+    messages = json.loads(messages_json)
+    response = json.loads(response_json)
+    reasoning, clean_body, unclosed = extract_reasoning_and_body(response)
+    if unclosed:
+        return None
+    if require_reasoning and not reasoning:
+        return None
+
+    assistant_msg: dict[str, Any] = {"role": "assistant"}
+    if reasoning:
+        assistant_msg["content"] = f"<think>\n{reasoning}\n</think>\n{clean_body}".strip()
+    else:
+        assistant_msg["content"] = clean_body
+    if response.get("tool_calls"):
+        assistant_msg["tool_calls"] = response["tool_calls"]
+    return [*messages, assistant_msg]

@@ -1,0 +1,14 @@
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.benchmarks/
+.tmp/
+adapters/
+*.db
+!.specs/reqs/requirements.db
+*.db-wal
+*.db-shm
+*.gguf
+*.safetensors
+*.bak

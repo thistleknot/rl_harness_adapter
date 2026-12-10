@@ -1,0 +1,226 @@
+{
+  "schema_version": 1,
+  "artifacts": [
+    {
+      "id": "reqs-db",
+      "kind": "requirements",
+      "path": ".specs/reqs/requirements.db",
+      "sha256": "7e0ca88da24461cb58d71eef5386f3e7dbfff83cf1740883809baf82d65780fb",
+      "upstream": []
+    },
+    {
+      "id": "dec-001",
+      "kind": "decisions",
+      "path": ".specs/decisions/DEC-001-model-and-serving-stack.md",
+      "sha256": "9eda3b5abaf81497282f258dfd47c17c0dddba366a773c7269ee014d5bf75049",
+      "upstream": [
+        "reqs-db"
+      ]
+    },
+    {
+      "id": "buc-001",
+      "kind": "business_use_cases",
+      "path": ".specs/use_cases/business_use_cases/BUC-001-proxy-chat-completion.md",
+      "sha256": "b01fa808b2a842c7aeef70ddda8d4bb632d7a039d58c9f821b23250111f3b727",
+      "upstream": [
+        "reqs-db"
+      ]
+    },
+    {
+      "id": "buc-002",
+      "kind": "business_use_cases",
+      "path": ".specs/use_cases/business_use_cases/BUC-002-record-turn-outcome.md",
+      "sha256": "6a56c1f834b21a326b8525e0a2a76fc7b4b6ae458281c763ca9aa3b56ae12fbf",
+      "upstream": [
+        "reqs-db"
+      ]
+    },
+    {
+      "id": "buc-003",
+      "kind": "business_use_cases",
+      "path": ".specs/use_cases/business_use_cases/BUC-003-idle-adapter-consolidation.md",
+      "sha256": "6dc239a0ba2e33002ebda770f6a21bda847ab78bcb5c87d423ad3c45efa89e69",
+      "upstream": [
+        "reqs-db",
+        "dec-001"
+      ]
+    },
+    {
+      "id": "buc-004",
+      "kind": "business_use_cases",
+      "path": ".specs/use_cases/business_use_cases/BUC-004-parity-gate-and-cutover.md",
+      "sha256": "afdca9586d4395ca466df1b7904452680d28083b785f6ab90386d6028b7d1ea1",
+      "upstream": [
+        "reqs-db",
+        "dec-001"
+      ]
+    },
+    {
+      "id": "entity-model",
+      "kind": "entity_model",
+      "path": ".specs/model/entity_model/entity_model.md",
+      "sha256": "4ff5695761fbaf6f242829aad22b8feea41e2fdf47ccc4ad1cb93be1cd808468",
+      "upstream": [
+        "reqs-db",
+        "buc-001",
+        "buc-002",
+        "buc-003",
+        "buc-004",
+        "dec-001"
+      ]
+    },
+    {
+      "id": "suc-001",
+      "kind": "system_use_cases",
+      "path": ".specs/use_cases/system_use_cases/SUC-001-ingest-and-route-request.md",
+      "sha256": "850982410042ce1a88c9060e9c100db3ff63d1730f91eef3647dff7e5766cf21",
+      "upstream": [
+        "entity-model",
+        "buc-001"
+      ]
+    },
+    {
+      "id": "suc-002",
+      "kind": "system_use_cases",
+      "path": ".specs/use_cases/system_use_cases/SUC-002-stream-and-log-trajectory.md",
+      "sha256": "efe06f651051e097517a6d8fec37116db3a83a2e35bbe9c73057e94d1e0fd474",
+      "upstream": [
+        "entity-model",
+        "buc-001"
+      ]
+    },
+    {
+      "id": "suc-003",
+      "kind": "system_use_cases",
+      "path": ".specs/use_cases/system_use_cases/SUC-003-ingest-outcome-signal.md",
+      "sha256": "6615806b92eaa01c2239712652cff7e0e6ba53918bfc4556ae4189927ab4a091",
+      "upstream": [
+        "entity-model",
+        "buc-002"
+      ]
+    },
+    {
+      "id": "suc-004",
+      "kind": "system_use_cases",
+      "path": ".specs/use_cases/system_use_cases/SUC-004-idle-sample-and-train-qlora.md",
+      "sha256": "b9d0f9b61deaabd5bbd83f31057b5682a3eb55a8ab9616507e46102107f0fbfc",
+      "upstream": [
+        "entity-model",
+        "buc-003",
+        "dec-001"
+      ]
+    },
+    {
+      "id": "suc-005",
+      "kind": "system_use_cases",
+      "path": ".specs/use_cases/system_use_cases/SUC-005-convert-and-evaluate-parity.md",
+      "sha256": "ad4945610ca4421c8e60cbd430941061ced1f01ed2087f33d6112a889d4a3cab",
+      "upstream": [
+        "entity-model",
+        "buc-004",
+        "dec-001"
+      ]
+    },
+    {
+      "id": "suc-006",
+      "kind": "system_use_cases",
+      "path": ".specs/use_cases/system_use_cases/SUC-006-atomic-promote-or-rollback.md",
+      "sha256": "72f1bc1b78d350b44e63501581d5bbf42a5655edf7f1e2ab86175b642bff8836",
+      "upstream": [
+        "entity-model",
+        "buc-004"
+      ]
+    },
+    {
+      "id": "hybrid-diagram",
+      "kind": "uml_source",
+      "path": ".specs/model/diagrams/hybrid-architecture.md",
+      "sha256": "dd0baba70e56dc09cf00e2e5d61245d50c31057e96312b84093f8fdc457f86c9",
+      "upstream": [
+        "entity-model",
+        "suc-001",
+        "suc-002",
+        "suc-003",
+        "suc-004",
+        "suc-005",
+        "suc-006"
+      ]
+    },
+    {
+      "id": "user-stories",
+      "kind": "user_stories",
+      "path": ".specs/reqs/user_stories.md",
+      "sha256": "1fafdaa13e1e0d5905b1c4a08ebcbcc32eaf48d4a4f53736ca1bb07bc978f9a7",
+      "upstream": [
+        "reqs-db"
+      ]
+    },
+    {
+      "id": "uml-render",
+      "kind": "uml_render",
+      "path": ".specs/model/diagrams/hybrid-architecture.svg",
+      "sha256": "d8aa87ba3cbcbe96343517e59e0c7901d28cd28aa3c09bd347ebfb217addced6",
+      "upstream": [
+        "hybrid-diagram"
+      ]
+    },
+    {
+      "id": "ecore",
+      "kind": "ecore",
+      "path": ".specs/model/ecore/rl_harness_proxy.ecore",
+      "sha256": "6a34cdceaf8d188f00546ca10f13b3d74675e24c3685e8f3b50a85f02c30dec9",
+      "upstream": [
+        "entity-model",
+        "dec-001"
+      ]
+    },
+    {
+      "id": "generated-classes",
+      "kind": "generated_classes",
+      "path": "rl_harness_proxy/generated/model/model.py",
+      "sha256": "5dc2388087194b3f61cba21fcd175f0c1771d31a1609b8595b50598758d63655",
+      "upstream": [
+        "ecore"
+      ]
+    },
+    {
+      "id": "tasks",
+      "kind": "tasks",
+      "path": ".specs/tasks/tasks.md",
+      "sha256": "b047b562787deb92923f6113fcc180c1ac15e932e3f0df2b4b2e54116f3057be",
+      "upstream": [
+        "user-stories",
+        "ecore",
+        "generated-classes"
+      ]
+    },
+    {
+      "id": "traceability",
+      "kind": "traceability",
+      "path": ".specs/validation/traceability.md",
+      "sha256": "3d79a34e999623ab4fd43ce19753c2e9e50381c3d52c42dbd4601aec4aa4c3cf",
+      "upstream": [
+        "user-stories",
+        "tasks",
+        "suc-001",
+        "suc-002",
+        "suc-003",
+        "suc-004",
+        "suc-005",
+        "suc-006",
+        "entity-model"
+      ]
+    },
+    {
+      "id": "validation",
+      "kind": "validation",
+      "path": ".specs/validation/validation.md",
+      "sha256": "c407db08cc4565d47ddecf48d4eef83a8df192b97dd3364f2240706ed5f7d644",
+      "upstream": [
+        "traceability",
+        "tasks",
+        "uml-render"
+      ]
+    }
+  ]
+}

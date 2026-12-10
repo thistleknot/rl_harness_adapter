@@ -1,0 +1,511 @@
+"""Unit and integration tests for rl_harness_proxy."""
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+import httpx
+from fastapi.testclient import TestClient
+
+from rl_harness_proxy.consolidator import (
+    ConsolidationConfig,
+    atomic_write_manifest_pointer,
+    consolidate_once,
+    sample_training_batch,
+)
+from rl_harness_proxy.evaluator import evaluate_held_out_parity
+from rl_harness_proxy.gguf_lora import convert_peft_to_gguf_lora
+from rl_harness_proxy.proxy import ProxyConfig, assemble_sse_chunks, create_app
+from rl_harness_proxy.store import ProxyStore
+from rl_harness_proxy.trace_filter import analyze_response_trace, format_training_messages
+from rl_harness_proxy.trainer import (
+    build_training_records,
+    compute_dpo_loss_from_logprobs,
+    compute_group_advantages,
+    compute_grpo_loss_from_logprobs,
+    compute_kto_loss_from_logprobs,
+    estimate_min_lora_rank,
+    extract_organic_dpo_pairs,
+)
+
+
+def test_seeded_models_and_harnesses(tmp_path: Path) -> None:
+    store = ProxyStore(tmp_path / "test.db")
+    route_orch = store.get_bucket_route("opencode:tool_orch")
+    route_coder = store.get_bucket_route("opencode:coder")
+    assert route_orch is not None
+    assert "Qwopus3.5-4B-v3-MTP-Q4_K_M.gguf" in route_orch.gguf_ref
+    assert route_coder is not None
+    assert "Kestrel-4B-Coder-Q4_K_M.gguf" in route_coder.gguf_ref
+    for hid in ("opencode", "harness", "pi", "hermes"):
+        assert store.get_harness(hid) is not None
+
+
+def test_reasoning_trace_extraction_and_validation() -> None:
+    req = {
+        "tools": [
+            {"type": "function", "function": {"name": "read", "parameters": {"type": "object"}}},
+        ]
+    }
+    good_msg = {
+        "role": "assistant",
+        "reasoning_content": "Need to inspect main.py before editing.",
+        "content": "",
+        "tool_calls": [{"id": "c1", "type": "function", "function": {"name": "read", "arguments": '{"filePath": "main.py"}'}}],
+    }
+    a1 = analyze_response_trace(req, good_msg, harness_declared_tools=["read", "write"])
+    assert a1.has_valid_reasoning is True
+    assert a1.tool_valid is True
+    assert a1.tool_call_count == 1
+    assert a1.reasoning_chars > 10
+
+    unclosed_msg = {"role": "assistant", "content": "<think>still thinking..."}
+    a2 = analyze_response_trace(req, unclosed_msg)
+    assert a2.has_valid_reasoning is False
+    assert a2.rejection_reason == "unclosed_think_tag"
+
+    bad_tool_msg = {
+        "role": "assistant",
+        "reasoning_content": "Try undeclared tool.",
+        "tool_calls": [{"id": "c2", "type": "function", "function": {"name": "secret_tool", "arguments": "{}"}}],
+    }
+    a3 = analyze_response_trace(req, bad_tool_msg, harness_declared_tools=["read"])
+    assert a3.tool_valid is False
+
+    formatted = format_training_messages(
+        json.dumps([{"role": "user", "content": "check main.py"}]),
+        json.dumps(good_msg),
+        require_reasoning=True,
+    )
+    assert formatted is not None
+    assert formatted[-1]["content"].startswith("<think>\nNeed to inspect main.py")
+    assert "tool_calls" in formatted[-1]
+
+
+def test_sse_assembly() -> None:
+    chunks = [
+        {"choices": [{"delta": {"reasoning_content": "Step 1. "}}]},
+        {"choices": [{"delta": {"reasoning_content": "Step 2.", "tool_calls": [{"index": 0, "id": "call_1", "function": {"name": "read", "arguments": '{"path":'}}]}}]},
+        {"choices": [{"delta": {"tool_calls": [{"index": 0, "function": {"arguments": '"a.py"}'}}]}}], "usage": {"prompt_tokens": 10, "completion_tokens": 20}},
+    ]
+    msg, usage = assemble_sse_chunks(chunks)
+    assert msg["reasoning_content"] == "Step 1. Step 2."
+    assert msg["tool_calls"][0]["function"]["name"] == "read"
+    assert json.loads(msg["tool_calls"][0]["function"]["arguments"]) == {"path": "a.py"}
+    assert usage["completion_tokens"] == 20
+
+
+def test_proxy_outcome_and_filtering(tmp_path: Path) -> None:
+    store = ProxyStore(tmp_path / "proxy.db")
+    app = create_app(ProxyConfig(db_path=str(tmp_path / "proxy.db")), store=store)
+    client = TestClient(app)
+
+    assert client.get("/health").status_code == 200
+
+    # Insert 3 trajectories: 1 eligible win, 1 invalid tool, 1 held-out
+    t1 = store.insert_trajectory(
+        session_id="s1", harness_id="opencode", bucket_id="opencode:coder",
+        provider="openrouter", model_used="qwen/qwen3.8-flash",
+        messages_json=json.dumps([{"role": "user", "content": "write add(a,b)"}]),
+        response_json=json.dumps({"role": "assistant", "reasoning_content": "Simple sum.", "content": "def add(a,b): return a+b"}),
+        reasoning_chars=11, has_valid_reasoning=True, tool_call_count=0,
+        tokens_in=10, tokens_out=20, cost_usd=0.0, is_streamed=False,
+        tool_valid=True, terms_eligible=True, is_held_out=False,
+    )
+    t2 = store.insert_trajectory(
+        session_id="s2", harness_id="opencode", bucket_id="opencode:coder",
+        provider="openrouter", model_used="qwen/qwen3.8-flash",
+        messages_json=json.dumps([{"role": "user", "content": "bad"}]),
+        response_json=json.dumps({"role": "assistant", "content": "bad"}),
+        reasoning_chars=0, has_valid_reasoning=True, tool_call_count=0,
+        tokens_in=5, tokens_out=5, cost_usd=0.0, is_streamed=False,
+        tool_valid=False, terms_eligible=True, is_held_out=False,
+    )
+    t3 = store.insert_trajectory(
+        session_id="s3", harness_id="opencode", bucket_id="opencode:coder",
+        provider="openrouter", model_used="qwen/qwen3.8-flash",
+        messages_json=json.dumps([{"role": "user", "content": "held out"}]),
+        response_json=json.dumps({"role": "assistant", "reasoning_content": "Eval.", "content": "ok"}),
+        reasoning_chars=5, has_valid_reasoning=True, tool_call_count=0,
+        tokens_in=5, tokens_out=5, cost_usd=0.0, is_streamed=False,
+        tool_valid=True, terms_eligible=True, is_held_out=True, verified_win=1,
+    )
+
+    resp = client.post("/v1/outcomes", json={"harness_id": "opencode", "trajectory_id": t1, "verified_win": 1})
+    assert resp.status_code == 200
+    client.post("/v1/outcomes", json={"harness_id": "opencode", "trajectory_id": t2, "verified_win": 1})
+
+    new_rows, replay_rows = sample_training_batch(store, "opencode:coder", min_new_rows=1)
+    assert [r["id"] for r in new_rows] == [t1]
+    assert replay_rows == []
+    assert len(build_training_records(new_rows, require_reasoning=True)) == 1
+
+    # Held-out eval item
+    with store.connect() as con:
+        con.execute(
+            "INSERT INTO eval_slice_items (bucket_id, trajectory_id, oracle_outcome, declared_schema_hash) VALUES (?, ?, ?, ?)",
+            ("opencode:coder", t3, 1, "h0"),
+        )
+    parity = evaluate_held_out_parity(store, "opencode:coder", lambda _req: ({"role": "assistant", "content": "ok"}, 1))
+    assert parity == 1.0
+
+
+def test_consolidation_promote_and_rollback(tmp_path: Path) -> None:
+    store = ProxyStore(tmp_path / "cons.db")
+    t1 = store.insert_trajectory(
+        session_id="s1", harness_id="opencode", bucket_id="opencode:coder",
+        provider="openrouter", model_used="qwen/qwen3.8-flash",
+        messages_json=json.dumps([{"role": "user", "content": "hi"}]),
+        response_json=json.dumps({"role": "assistant", "reasoning_content": "Think.", "content": "hello"}),
+        reasoning_chars=6, has_valid_reasoning=True, tool_call_count=0,
+        tokens_in=5, tokens_out=5, cost_usd=0.0, is_streamed=False,
+        tool_valid=True, terms_eligible=True, is_held_out=False, verified_win=1,
+    )
+    assert t1 > 0
+
+    events: list[str] = []
+    cfg = ConsolidationConfig(adapter_root=tmp_path / "adapters", idle_minutes=0.0, min_new_rows=1, require_reasoning=True)
+    res = consolidate_once(
+        store,
+        cfg,
+        stop_inference_fn=lambda: events.append("stop"),
+        start_inference_fn=lambda: events.append("start"),
+        train_fn=lambda _hf, _batch, cand, _init, _beta: cand,
+        convert_gguf_fn=lambda _peft, _hf, out: out.write_text("gguf", encoding="utf-8") and out or out,
+        eval_parity_fn=lambda _b, _g: 0.95,
+    )
+    assert events == ["stop", "start"]
+    assert res["opencode:coder"] == "promoted"
+    route = store.get_bucket_route("opencode:coder")
+    assert route is not None and route.status == "active"
+
+
+def _insert_verified(store: ProxyStore, *, harness: str, bucket: str, session: str) -> int:
+    return store.insert_trajectory(
+        session_id=session, harness_id=harness, bucket_id=bucket,
+        provider="openrouter", model_used="qwen/qwen3.8-flash",
+        messages_json=json.dumps([{"role": "user", "content": f"task {session}"}]),
+        response_json=json.dumps({"role": "assistant", "reasoning_content": "Think.", "content": "done"}),
+        reasoning_chars=6, has_valid_reasoning=True, tool_call_count=0,
+        tokens_in=5, tokens_out=5, cost_usd=0.0, is_streamed=False,
+        tool_valid=True, terms_eligible=True, is_held_out=False, verified_win=1,
+    )
+
+
+def _proxy_with_mock_upstream(tmp_path: Path, monkeypatch) -> tuple[TestClient, ProxyStore, list[tuple[str, dict]]]:
+    """Proxy whose upstream HTTP calls hit an in-process MockTransport (stub only at the network boundary)."""
+    seen: list[tuple[str, dict]] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append((str(request.url), json.loads(request.content)))
+        return httpx.Response(200, json={
+            "choices": [{"message": {"role": "assistant", "reasoning_content": "Because.", "content": "hi"}}],
+            "usage": {"prompt_tokens": 3, "completion_tokens": 2},
+        })
+
+    real_client = httpx.AsyncClient
+    monkeypatch.setattr(httpx, "AsyncClient", lambda **kw: real_client(transport=httpx.MockTransport(handler), **kw))
+    store = ProxyStore(tmp_path / "mock.db")
+    cfg = ProxyConfig(db_path=str(tmp_path / "mock.db"), held_out_rate=0.0, openrouter_api_key="test-key")
+    return TestClient(create_app(cfg, store=store)), store, seen
+
+
+def test_req2_non_active_bucket_served_by_openrouter_oracle(tmp_path: Path, monkeypatch) -> None:
+    client, store, seen = _proxy_with_mock_upstream(tmp_path, monkeypatch)
+    body = {"messages": [{"role": "user", "content": "write add(a,b)"}]}
+
+    for status in ("shadow", "oracle_only"):
+        store.set_bucket_status("opencode:coder", status)
+        seen.clear()
+        resp = client.post("/v1/chat/completions", json=body, headers={"x-bucket": "coder"})
+        assert resp.status_code == 200
+        assert seen[0][0] == "https://openrouter.ai/api/v1/chat/completions"
+        assert seen[0][1]["model"] == "qwen/qwen3.8-flash"
+        with store.connect() as con:
+            row = con.execute("SELECT provider FROM trajectories WHERE id = ?", (int(resp.headers["x-trajectory-id"]),)).fetchone()
+        assert row["provider"] == "openrouter"
+
+    # Contrast: the same bucket once active leaves OpenRouter.
+    store.set_bucket_status("opencode:coder", "active")
+    seen.clear()
+    assert client.post("/v1/chat/completions", json=body, headers={"x-bucket": "coder"}).status_code == 200
+    assert seen[0][0] == "http://127.0.0.1:11434/v1/chat/completions"
+
+
+def test_req11_regressing_candidate_discarded_and_current_adapter_kept(tmp_path: Path) -> None:
+    store = ProxyStore(tmp_path / "regress.db")
+    tid = _insert_verified(store, harness="opencode", bucket="opencode:coder", session="s1")
+    with store.connect() as con:
+        con.execute(
+            """UPDATE adapter_buckets SET status='active', current_peft_path='old_peft', current_gguf_path='old.gguf',
+               parity_score=0.90, regression_margin=0.02 WHERE bucket_id='opencode:coder'"""
+        )
+    cfg = ConsolidationConfig(adapter_root=tmp_path / "adapters", idle_minutes=0.0, min_new_rows=1)
+
+    def run(score: float) -> dict[str, str]:
+        return consolidate_once(
+            store, cfg,
+            stop_inference_fn=lambda: None, start_inference_fn=lambda: None,
+            train_fn=lambda _hf, _batch, cand, _init, _beta: cand,
+            convert_gguf_fn=lambda _peft, _hf, out: (out.write_text("g", encoding="utf-8"), out)[1],
+            eval_parity_fn=lambda _bucket, _gguf: score,
+        )
+
+    # 0.87 < 0.90 - 0.02 -> discarded; adapter, status and training flags untouched.
+    assert run(0.87) == {"opencode:coder": "discarded_regression"}
+    with store.connect() as con:
+        b = con.execute("SELECT status, current_peft_path, current_gguf_path, parity_score FROM adapter_buckets WHERE bucket_id='opencode:coder'").fetchone()
+        trained = con.execute("SELECT trained_on FROM trajectories WHERE id=?", (tid,)).fetchone()["trained_on"]
+        run_row = con.execute("SELECT status, eval_parity_score FROM consolidation_runs ORDER BY run_id DESC LIMIT 1").fetchone()
+    assert (b["status"], b["current_peft_path"], b["current_gguf_path"], b["parity_score"]) == ("active", "old_peft", "old.gguf", 0.90)
+    assert trained == 0
+    assert (run_row["status"], run_row["eval_parity_score"]) == ("discarded_regression", 0.87)
+    assert list((tmp_path / "adapters" / "opencode_coder").glob("cand_*")) == []
+
+    # 0.89 is inside the margin -> not a regression, so it is promoted.
+    assert run(0.89) == {"opencode:coder": "kept_shadow"}
+
+
+def test_req13_adapter_pointer_swap_is_atomic(tmp_path: Path, monkeypatch) -> None:
+    bucket_dir = tmp_path / "bucket"
+    cand_a, cand_b = tmp_path / "cand_a", tmp_path / "cand_b"
+    pointer = atomic_write_manifest_pointer(bucket_dir, cand_a)
+    assert json.loads(pointer.read_text(encoding="utf-8")) == {"active_dir": str(cand_a.resolve())}
+
+    # A swap that dies before the rename must leave the previous pointer fully intact.
+    def boom(self: Path, target: Path) -> None:
+        raise OSError("simulated crash before rename")
+
+    monkeypatch.setattr(Path, "replace", boom)
+    try:
+        atomic_write_manifest_pointer(bucket_dir, cand_b)
+        raised = False
+    except OSError:
+        raised = True
+    assert raised
+    assert json.loads(pointer.read_text(encoding="utf-8")) == {"active_dir": str(cand_a.resolve())}
+    monkeypatch.undo()
+
+    # A completed swap replaces the pointer in one step and leaves no temp file behind.
+    atomic_write_manifest_pointer(bucket_dir, cand_b)
+    assert json.loads(pointer.read_text(encoding="utf-8")) == {"active_dir": str(cand_b.resolve())}
+    assert not (bucket_dir / "current.json.tmp").exists()
+
+
+def test_req17_one_adapter_per_harness_never_blends_batches(tmp_path: Path) -> None:
+    store = ProxyStore(tmp_path / "perharness.db")
+    ids = {
+        "opencode:coder": [_insert_verified(store, harness="opencode", bucket="opencode:coder", session=f"o{i}") for i in range(2)],
+        "pi:tool_orch": [_insert_verified(store, harness="pi", bucket="pi:tool_orch", session=f"p{i}") for i in range(2)],
+    }
+    cfg = ConsolidationConfig(adapter_root=tmp_path / "adapters", idle_minutes=0.0, min_new_rows=1)
+    trained: dict[str, tuple[Path, list[int]]] = {}
+
+    def train(hf: str, batch: Path, cand: Path, _init: str | None, _beta: float) -> Path:
+        records = [json.loads(line) for line in batch.read_text(encoding="utf-8").splitlines()]
+        trained[hf] = (cand, [r["trajectory_id"] for r in records])
+        return cand
+
+    res = consolidate_once(
+        store, cfg,
+        stop_inference_fn=lambda: None, start_inference_fn=lambda: None,
+        train_fn=train,
+        convert_gguf_fn=lambda _peft, _hf, out: (out.write_text("g", encoding="utf-8"), out)[1],
+        eval_parity_fn=lambda _bucket, _gguf: 0.95,
+    )
+    assert set(res) == {"opencode:coder", "pi:tool_orch"}
+    # Bucket base models differ (kestrel vs qwopus), so hf_repo identifies the bucket's training call.
+    coder_cand, coder_ids = trained["Jackrong/Kestrel-4B-Coder"]
+    pi_cand, pi_ids = trained["Jackrong/Qwopus3.5-4B-v3-MTP"]
+    assert sorted(coder_ids) == sorted(ids["opencode:coder"])
+    assert sorted(pi_ids) == sorted(ids["pi:tool_orch"])
+    assert coder_cand.parent != pi_cand.parent
+    with store.connect() as con:
+        paths = {r["bucket_id"]: r["current_peft_path"] for r in con.execute("SELECT bucket_id, current_peft_path FROM adapter_buckets WHERE current_peft_path IS NOT NULL")}
+    assert paths["opencode:coder"] != paths["pi:tool_orch"]
+
+
+def test_req21_training_restricted_oracle_never_enters_a_batch(tmp_path: Path, monkeypatch) -> None:
+    client, store, _seen = _proxy_with_mock_upstream(tmp_path, monkeypatch)
+    # anthropic/claude-sonnet-4 is seeded with allows_output_training=0.
+    with store.connect() as con:
+        con.execute("UPDATE adapter_buckets SET oracle_model_id='anthropic/claude-sonnet-4' WHERE bucket_id='opencode:coder'")
+        con.execute("UPDATE adapter_buckets SET oracle_model_id='qwen/qwen3.8-flash' WHERE bucket_id='opencode:tool_orch'")
+
+    restricted = client.post("/v1/chat/completions", json={"messages": [{"role": "user", "content": "a"}]}, headers={"x-bucket": "coder"})
+    allowed = client.post("/v1/chat/completions", json={"messages": [{"role": "user", "content": "b"}]}, headers={"x-bucket": "tool_orch"})
+    restricted_id, allowed_id = int(restricted.headers["x-trajectory-id"]), int(allowed.headers["x-trajectory-id"])
+    for tid in (restricted_id, allowed_id):
+        assert client.post("/v1/outcomes", json={"harness_id": "opencode", "trajectory_id": tid, "verified_win": 1}).status_code == 200
+
+    with store.connect() as con:
+        eligible = {r["id"]: r["terms_eligible"] for r in con.execute("SELECT id, terms_eligible FROM trajectories")}
+    assert eligible == {restricted_id: 0, allowed_id: 1}
+
+    # Both are verified wins with valid tool calls; only the licensed one is sampled.
+    coder_rows, _ = sample_training_batch(store, "opencode:coder", min_new_rows=1)
+    orch_rows, _ = sample_training_batch(store, "opencode:tool_orch", min_new_rows=1)
+    assert coder_rows == []
+    assert [r["id"] for r in orch_rows] == [allowed_id]
+
+
+def test_gguf_lora_rejects_incomplete_peft_dir(tmp_path: Path) -> None:
+    (tmp_path / "adapter_config.json").write_text("{}", encoding="utf-8")  # safetensors missing
+    try:
+        convert_peft_to_gguf_lora(tmp_path, "Jackrong/Kestrel-4B-Coder", tmp_path / "out.gguf")
+        raised = False
+    except FileNotFoundError as exc:
+        raised = "adapter_model.safetensors" in str(exc)
+    assert raised
+    assert not (tmp_path / "out.gguf").exists()
+
+
+def test_information_theoretic_rank_selection() -> None:
+    # 100k bits at 1.35 bits/param -> ~74,074 params needed.
+    # If params_per_rank = 10_000, rank 8 gives 80_000 >= 74_074.
+    assert estimate_min_lora_rank(100_000.0, 10_000) == 8
+    assert estimate_min_lora_rank(10_000.0, 10_000) == 4
+    assert estimate_min_lora_rank(500_000.0, 10_000) == 64
+
+
+def test_hybrid_grpo_advantages_and_schulman_kl() -> None:
+    import torch
+
+    # All-fail or all-pass group -> zero advantage (no gradient)
+    assert compute_group_advantages([0.0, 0.0, 0.0]) == [0.0, 0.0, 0.0]
+    # Hint-injected mixed group (1 off-policy win + 3 on-policy fails) -> +1.73, -0.58...
+    advs = compute_group_advantages([1.0, 0.0, 0.0, 0.0])
+    assert advs[0] > 1.0 and all(a < 0.0 for a in advs[1:])
+    # Single off-policy bootstrap
+    assert compute_group_advantages([1.0], pure_off_policy=True) == [1.0]
+
+    # Schulman k3 KL is 0 when theta == ref, and > 0 when theta != ref
+    logp_ref = torch.tensor([-1.0, -2.0], dtype=torch.float32)
+    logp_eq = torch.tensor([-1.0, -2.0], dtype=torch.float32)
+    loss_eq, m_eq = compute_grpo_loss_from_logprobs(logp_eq, logp_ref, logp_ref, advantage=1.0)
+    assert abs(m_eq["kl"]) < 1e-6
+    assert abs(m_eq["mean_ratio"] - 1.0) < 1e-6
+
+    logp_shifted = torch.tensor([-0.5, -1.5], dtype=torch.float32, requires_grad=True)
+    loss_sh, m_sh = compute_grpo_loss_from_logprobs(logp_shifted, logp_ref, logp_ref, advantage=1.0)
+    assert m_sh["kl"] > 0.0
+    loss_sh.backward()
+    assert logp_shifted.grad is not None
+
+
+def test_vram_guard_wait_and_retry_on_busy_gpu() -> None:
+    import pytest
+    from rl_harness_proxy.vram_guard import VramSnapshot, acquire_vram_budget
+
+    # Case 1: busy (>16 GB projected) for 2 attempts, then frees up on attempt 3
+    snaps = iter([
+        VramSnapshot(used_gb=11.0, free_gb=5.0, total_gb=16.0),
+        VramSnapshot(used_gb=10.5, free_gb=5.5, total_gb=16.0),
+        VramSnapshot(used_gb=1.0, free_gb=15.0, total_gb=16.0),
+    ])
+    sleeps: list[float] = []
+    got = acquire_vram_budget(
+        target_gb=6.0,
+        hard_ceiling_gb=14.0,
+        total_limit_gb=16.0,
+        wait_seconds=900.0,
+        max_attempts=3,
+        probe_fn=lambda: next(snaps),
+        sleep_fn=sleeps.append,
+        apply_torch_cap=False,
+    )
+    assert got is not None and got.used_gb == 1.0
+    assert sleeps == [900.0, 900.0]
+
+    # Case 2: stays > 14 GB / > 16 GB all 3 attempts -> fail closed
+    sleeps2: list[float] = []
+    with pytest.raises(RuntimeError, match="VRAM budget unavailable"):
+        acquire_vram_budget(
+            target_gb=6.0,
+            hard_ceiling_gb=14.0,
+            total_limit_gb=16.0,
+            wait_seconds=900.0,
+            max_attempts=3,
+            probe_fn=lambda: VramSnapshot(used_gb=11.0, free_gb=5.0, total_gb=16.0),
+            sleep_fn=sleeps2.append,
+            apply_torch_cap=False,
+        )
+    assert sleeps2 == [900.0, 900.0]
+
+
+def test_agy_importer_and_cli(tmp_path: Path) -> None:
+    from rl_harness_proxy.agy_importer import import_agy_transcript
+    from rl_harness_proxy.cli import main as cli_main
+
+    transcript = tmp_path / "transcript.jsonl"
+    lines = [
+        json.dumps({"type": "user", "message": {"role": "user", "content": "Inspect app.py"}}),
+        json.dumps({
+            "type": "assistant",
+            "message": {
+                "role": "assistant",
+                "content": [
+                    {"type": "thinking", "thinking": "Need to read app.py first."},
+                    {"type": "tool_use", "id": "t1", "name": "read_file", "input": {"Path": "app.py"}},
+                ],
+            },
+        }),
+    ]
+    transcript.write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+    db_path = tmp_path / "agy.db"
+    store = ProxyStore(db_path)
+    inserted = import_agy_transcript(store, transcript, bucket_id="opencode:tool_orch")
+    assert inserted == 1
+    with store.connect() as con:
+        row = con.execute("SELECT response_json, tool_valid, verified_win FROM trajectories").fetchone()
+    resp = json.loads(row["response_json"])
+    assert resp["tool_calls"][0]["function"]["name"] == "read"
+    assert json.loads(resp["tool_calls"][0]["function"]["arguments"]) == {"filePath": "app.py"}
+    assert row["tool_valid"] == 1 and row["verified_win"] == 1
+
+    assert cli_main(["--db", str(db_path), "status"]) == 0
+
+
+def test_offline_dpo_kto_and_organic_pairs(tmp_path: Path) -> None:
+    import torch
+
+    # 1. DPO loss decreases when winner logp increases and loser logp decreases
+    w_ref = torch.tensor([-1.0, -1.0])
+    l_ref = torch.tensor([-1.0, -1.0])
+    w_th = torch.tensor([-0.5, -0.5], requires_grad=True)
+    l_th = torch.tensor([-1.5, -1.5], requires_grad=True)
+    dpo_loss, m_dpo = compute_dpo_loss_from_logprobs(w_th, w_ref, l_th, l_ref, beta=0.1)
+    assert m_dpo["margin"] > 0.0
+    dpo_loss.backward()
+    assert w_th.grad is not None and l_th.grad is not None
+
+    # 2. KTO loss works for unpaired desirable (y+) and undesirable (y-) turns
+    kto_pos, _ = compute_kto_loss_from_logprobs(w_th.detach(), w_ref, is_desirable=True, kl_baseline=0.1)
+    kto_neg, _ = compute_kto_loss_from_logprobs(l_th.detach(), l_ref, is_desirable=False, kl_baseline=0.1)
+    assert float(kto_pos) < 0.5 and float(kto_neg) < 0.5
+
+    # 3. Organic (y_w, y_l) extraction from same-session failed -> passing turns
+    store = ProxyStore(tmp_path / "organic.db")
+    store.insert_trajectory(
+        session_id="sess-org", harness_id="opencode", bucket_id="opencode:coder",
+        provider="openrouter", model_used="qwen/qwen3.8-flash",
+        messages_json=json.dumps([{"role": "user", "content": "fix bug"}]),
+        response_json=json.dumps({"role": "assistant", "reasoning_content": "Wrong guess", "content": "bad"}),
+        reasoning_chars=11, has_valid_reasoning=True, tool_call_count=0,
+        tokens_in=5, tokens_out=5, cost_usd=0.0, is_streamed=False,
+        tool_valid=True, terms_eligible=True, is_held_out=False, verified_win=0,
+    )
+    store.insert_trajectory(
+        session_id="sess-org", harness_id="opencode", bucket_id="opencode:coder",
+        provider="openrouter", model_used="qwen/qwen3.8-flash",
+        messages_json=json.dumps([{"role": "user", "content": "fix bug"}]),
+        response_json=json.dumps({"role": "assistant", "reasoning_content": "Right fix", "content": "good"}),
+        reasoning_chars=9, has_valid_reasoning=True, tool_call_count=0,
+        tokens_in=5, tokens_out=5, cost_usd=0.0, is_streamed=False,
+        tool_valid=True, terms_eligible=True, is_held_out=False, verified_win=1,
+    )
+    pairs = extract_organic_dpo_pairs(store, "opencode:coder")
+    assert len(pairs) == 1
+    assert "Right fix" in pairs[0]["winner"]["messages"][-1]["content"]
+    assert "Wrong guess" in pairs[0]["loser"]["messages"][-1]["content"]

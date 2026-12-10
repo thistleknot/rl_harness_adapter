@@ -1,0 +1,15 @@
+<!-- Spec: sw-design stage 1 · Task: no ledger task; operator instruction 2026-12-08 -->
+# Interpretations
+
+| Date | Decision | Basis |
+|---|---|---|
+| 2026-12-08 | Requirements #1-#14 take the operator's final architecture (wake/sleep, per-bucket adapters, OpenRouter oracle, parity cutover), not the earlier proxy-tuning idea. | Operator: "I was only planning on offline training"; "not at all" to inference-time steering. |
+| 2026-12-08 | Requirements #15-#19 add multi-harness scope. | Operator: "apply this approach to both ~\.harness and opencode and pi", "maybe even hermes". |
+| 2026-12-08 | Hermes is in scope as "maybe": requirement #15 lists it, priority must remains on the other three until the operator confirms. | Operator wording "maybe even". |
+| 2026-12-08 | Oracle review: added #20 (parity score definition), #21 (oracle output terms), #22 (hermes optional, should). #15 still names hermes with priority must; #22 supersedes that clause. The project registry tools cannot edit a stored requirement. Parity definition follows premises.md "tool-call validity and verifier pass rates against what OpenRouter did". | Oracle consult, operator rule "failures = escalate to oracle". |
+| 2026-12-08 | Platform is Windows, so systemd and POSIX symlink details in premises.md are treated as illustrative, not requirements. | Environment: win32. |
+| 2026-12-08 | Parity threshold, idle window, minimum rows, replay ratio and regression margin stay as named parameters; values are not fixed. | premises.md gives 0.90/20 min/32/50%/0.02 as examples only; no evidence for them. |
+| 2026-12-09 | Two local 4B Qwen3.5-family GGUF models are selected: `hf.co/Jackrong/Qwopus3.5-4B-v3-MTP-GGUF:Qwopus3.5-4B-v3-MTP-Q4_K_M.gguf` (reasoning/tool orchestration) and `hf.co/Jackrong/Kestrel-4B-Coder-GGUF:Kestrel-4B-Coder-Q4_K_M.gguf` (coding). | Operator 2026-12-09 instruction; resolves D7 model-ID ambiguity. |
+| 2026-12-09 | Because inference uses GGUF (`Q4_K_M.gguf`) on Windows (`llama-server` / `ollama`) while QLoRA training runs in PyTorch/PEFT on the corresponding HF safetensors bases, each bucket/adapter binds to a declared base model and converts trained PEFT LoRA weights to GGUF LoRA for serving. | Resolves D6 (no native Windows vLLM) and D10 (explicit quant/format boundary). |
+| 2026-12-09 | PEFT-to-GGUF LoRA conversion uses llama.cpp's `convert_lora_to_gguf.py`, vendored at `vendor/llama_cpp` (commit 279ba5e), not the pip `gguf` package. | pip `gguf` 0.16.2 has no QWEN35 arch (`MODEL_ARCH` lists QWEN..QWEN3MOE only); Kestrel-4B-Coder is `Qwen3_5ForConditionalGeneration`. Output `adapter.gguf` 10,634,944 bytes. |
+| 2026-12-09 | Adapter evaluation is served by `llama-server --lora`, not `ollama create ... ADAPTER`. | Observed: Ollama 0.40.21 prints `Error: LoRA adapters are no longer supported` for ADAPTER on both Kestrel and granite-1b. Same `adapter.gguf` loads in llama.cpp b13101 (`/lora-adapters` -> scale 1.0). Executive decision per Autonomy Rule; revisit if Ollama restores ADAPTER. |

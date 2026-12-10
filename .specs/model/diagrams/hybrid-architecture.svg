@@ -1,0 +1,92 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1520" height="872" viewBox="0 0 1520 872" font-family="Segoe UI, Arial, sans-serif">
+<title>RL Harness Proxy - Hybrid Architecture</title>
+<defs><marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#333"/></marker></defs>
+<rect width="1520" height="872" fill="#ffffff"/>
+<rect x="40" y="20" width="400" height="832" rx="10" fill="#eef4ff" stroke="#889" />
+<text x="52" y="44" font-size="15" font-weight="bold" fill="#223">Lane 0: SQLite &amp; Artifact Store (Instantiation Order)</text>
+<rect x="560" y="20" width="400" height="832" rx="10" fill="#effaf0" stroke="#889" />
+<text x="572" y="44" font-size="15" font-weight="bold" fill="#223">Lane 1: Wake / Live Proxy</text>
+<rect x="1080" y="20" width="400" height="832" rx="10" fill="#fff4e6" stroke="#889" />
+<text x="1092" y="44" font-size="15" font-weight="bold" fill="#223">Lane 2: Sleep / Idle Consolidation</text>
+<path d="M925,112 C985,112 985,218 925,218" fill="none" stroke="#333" stroke-width="1.4" marker-end="url(#a)"><title>H to R</title></path>
+<path d="M405,218 C500.0,218 500.0,218 595,218" fill="none" stroke="#333" stroke-width="1.4" marker-end="url(#a)"><title>T_HC to R</title></path>
+<path d="M405,430 C500.0,430 500.0,218 595,218" fill="none" stroke="#333" stroke-width="1.4" marker-end="url(#a)"><title>T_AB to R</title></path>
+<path d="M925,218 C985,218 985,536 925,536" fill="none" stroke="#333" stroke-width="1.4" marker-end="url(#a)"><title>R to OR</title></path>
+<path d="M925,218 C985,218 985,642 925,642" fill="none" stroke="#333" stroke-width="1.4" marker-end="url(#a)"><title>R to LS</title></path>
+<path d="M405,112 C500.0,112 500.0,642 595,642" fill="none" stroke="#333" stroke-width="1.4" marker-end="url(#a)"><title>T_BM to LS</title></path>
+<path d="M925,536 C985,536 985,324 925,324" fill="none" stroke="#333" stroke-width="1.4" marker-end="url(#a)"><title>OR to SF</title></path>
+<path d="M925,642 C985,642 985,324 925,324" fill="none" stroke="#333" stroke-width="1.4" marker-end="url(#a)"><title>LS to SF</title></path>
+<path d="M925,324 C985,324 985,112 925,112" fill="none" stroke="#333" stroke-width="1.4" marker-end="url(#a)"><title>SF to H</title></path>
+<path d="M595,324 C500.0,324 500.0,536 405,536" fill="none" stroke="#333" stroke-width="1.4" stroke-dasharray="6,4" marker-end="url(#a)"><title>SF to T_TR</title></path>
+<path d="M595,430 C500.0,430 500.0,536 405,536" fill="none" stroke="#333" stroke-width="1.4" stroke-dasharray="6,4" marker-end="url(#a)"><title>OA to T_TR</title></path>
+<path d="M405,218 C500.0,218 500.0,430 595,430" fill="none" stroke="#333" stroke-width="1.4" marker-end="url(#a)"><title>T_HC to OA</title></path>
+<path d="M405,324 C500.0,324 500.0,324 595,324" fill="none" stroke="#333" stroke-width="1.4" marker-end="url(#a)"><title>T_OP to SF</title></path>
+<path d="M405,536 C760.0,536 760.0,112 1115,112" fill="none" stroke="#333" stroke-width="1.4" marker-end="url(#a)"><title>T_TR to ID</title></path>
+<path d="M1445,112 C1505,112 1505,218 1445,218" fill="none" stroke="#333" stroke-width="1.4" marker-end="url(#a)"><title>ID to TRN</title></path>
+<path d="M405,112 C760.0,112 760.0,218 1115,218" fill="none" stroke="#333" stroke-width="1.4" marker-end="url(#a)"><title>T_BM to TRN</title></path>
+<path d="M1445,218 C1505,218 1505,324 1445,324" fill="none" stroke="#333" stroke-width="1.4" marker-end="url(#a)"><title>TRN to CNV</title></path>
+<path d="M1445,324 C1505,324 1505,430 1445,430" fill="none" stroke="#333" stroke-width="1.4" marker-end="url(#a)"><title>CNV to EV</title></path>
+<path d="M405,642 C760.0,642 760.0,430 1115,430" fill="none" stroke="#333" stroke-width="1.4" marker-end="url(#a)"><title>T_ES to EV</title></path>
+<path d="M1445,430 C1505,430 1505,536 1445,536" fill="none" stroke="#333" stroke-width="1.4" marker-end="url(#a)"><title>EV to SW</title></path>
+<path d="M1115,536 C760.0,536 760.0,430 405,430" fill="none" stroke="#333" stroke-width="1.4" stroke-dasharray="6,4" marker-end="url(#a)"><title>SW to T_AB</title></path>
+<path d="M1115,536 C760.0,536 760.0,748 405,748" fill="none" stroke="#333" stroke-width="1.4" stroke-dasharray="6,4" marker-end="url(#a)"><title>SW to T_CR</title></path>
+<path d="M1115,536 C760.0,536 760.0,536 405,536" fill="none" stroke="#333" stroke-width="1.4" stroke-dasharray="6,4" marker-end="url(#a)"><title>SW to T_TR</title></path>
+<rect x="75" y="70" width="330" height="84" rx="8" fill="#fff" stroke="#445" stroke-width="1.3"/>
+<text x="240.0" y="100.0" font-size="12" text-anchor="middle" font-weight="bold" fill="#111">BaseModelProfile</text>
+<text x="240.0" y="116.0" font-size="12" text-anchor="middle" fill="#111">(Qwopus3.5-4B-v3-MTP / Kestrel-4B-Coder)</text>
+<text x="240.0" y="132.0" font-size="12" text-anchor="middle" fill="#111">[DEC-001]</text>
+<rect x="75" y="176" width="330" height="84" rx="8" fill="#fff" stroke="#445" stroke-width="1.3"/>
+<text x="240.0" y="206.0" font-size="12" text-anchor="middle" font-weight="bold" fill="#111">HarnessConfig</text>
+<text x="240.0" y="222.0" font-size="12" text-anchor="middle" fill="#111">(harness, opencode, pi, hermes?)</text>
+<text x="240.0" y="238.0" font-size="12" text-anchor="middle" fill="#111">[REQ-15,18,19,22]</text>
+<rect x="75" y="282" width="330" height="84" rx="8" fill="#fff" stroke="#445" stroke-width="1.3"/>
+<text x="240.0" y="320.0" font-size="12" text-anchor="middle" font-weight="bold" fill="#111">OracleModelPolicy</text>
+<text x="240.0" y="336.0" font-size="12" text-anchor="middle" fill="#111">[REQ-21]</text>
+<rect x="75" y="388" width="330" height="84" rx="8" fill="#fff" stroke="#445" stroke-width="1.3"/>
+<text x="240.0" y="426.0" font-size="12" text-anchor="middle" font-weight="bold" fill="#111">AdapterBucket</text>
+<text x="240.0" y="442.0" font-size="12" text-anchor="middle" fill="#111">[REQ-1,2,3,12,17]</text>
+<rect x="75" y="494" width="330" height="84" rx="8" fill="#fff" stroke="#445" stroke-width="1.3"/>
+<text x="240.0" y="532.0" font-size="12" text-anchor="middle" font-weight="bold" fill="#111">Trajectory</text>
+<text x="240.0" y="548.0" font-size="12" text-anchor="middle" fill="#111">[REQ-4,5,6,7,16]</text>
+<rect x="75" y="600" width="330" height="84" rx="8" fill="#fff" stroke="#445" stroke-width="1.3"/>
+<text x="240.0" y="638.0" font-size="12" text-anchor="middle" font-weight="bold" fill="#111">EvalSliceItem</text>
+<text x="240.0" y="654.0" font-size="12" text-anchor="middle" fill="#111">[REQ-10,20]</text>
+<rect x="75" y="706" width="330" height="84" rx="8" fill="#fff" stroke="#445" stroke-width="1.3"/>
+<text x="240.0" y="744.0" font-size="12" text-anchor="middle" font-weight="bold" fill="#111">ConsolidationRun</text>
+<text x="240.0" y="760.0" font-size="12" text-anchor="middle" fill="#111">[REQ-8,11,14]</text>
+<rect x="595" y="70" width="330" height="84" rx="8" fill="#fff" stroke="#445" stroke-width="1.3"/>
+<text x="760.0" y="108.0" font-size="12" text-anchor="middle" font-weight="bold" fill="#111">Agent Harness</text>
+<text x="760.0" y="124.0" font-size="12" text-anchor="middle" fill="#111">[REQ-15]</text>
+<rect x="595" y="176" width="330" height="84" rx="8" fill="#fff" stroke="#445" stroke-width="1.3"/>
+<text x="760.0" y="214.0" font-size="12" text-anchor="middle" font-weight="bold" fill="#111">ProxyRouter &amp; BucketClassifier</text>
+<text x="760.0" y="230.0" font-size="12" text-anchor="middle" fill="#111">(SUC-001) [REQ-1,2,3,16]</text>
+<rect x="595" y="282" width="330" height="84" rx="8" fill="#fff" stroke="#445" stroke-width="1.3"/>
+<text x="760.0" y="320.0" font-size="12" text-anchor="middle" font-weight="bold" fill="#111">StreamForwarder &amp; SchemaValidator</text>
+<text x="760.0" y="336.0" font-size="12" text-anchor="middle" fill="#111">(SUC-002) [REQ-4,5,7,19,21]</text>
+<rect x="595" y="388" width="330" height="84" rx="8" fill="#fff" stroke="#445" stroke-width="1.3"/>
+<text x="760.0" y="426.0" font-size="12" text-anchor="middle" font-weight="bold" fill="#111">OutcomeAdapter</text>
+<text x="760.0" y="442.0" font-size="12" text-anchor="middle" fill="#111">(SUC-003) [REQ-6,18]</text>
+<rect x="595" y="494" width="330" height="84" rx="8" fill="#fff" stroke="#445" stroke-width="1.3"/>
+<text x="760.0" y="532.0" font-size="12" text-anchor="middle" font-weight="bold" fill="#111">OpenRouter Oracle</text>
+<text x="760.0" y="548.0" font-size="12" text-anchor="middle" fill="#111">[REQ-2]</text>
+<rect x="595" y="600" width="330" height="84" rx="8" fill="#fff" stroke="#445" stroke-width="1.3"/>
+<text x="760.0" y="630.0" font-size="12" text-anchor="middle" font-weight="bold" fill="#111">Local GGUF Server</text>
+<text x="760.0" y="646.0" font-size="12" text-anchor="middle" fill="#111">(llama-server / ollama)</text>
+<text x="760.0" y="662.0" font-size="12" text-anchor="middle" fill="#111">[REQ-3, DEC-001]</text>
+<rect x="1115" y="70" width="330" height="84" rx="8" fill="#fff" stroke="#445" stroke-width="1.3"/>
+<text x="1280.0" y="108.0" font-size="12" text-anchor="middle" font-weight="bold" fill="#111">IdleDetector &amp; BatchSampler</text>
+<text x="1280.0" y="124.0" font-size="12" text-anchor="middle" fill="#111">(SUC-004) [REQ-7,8,9,17,21]</text>
+<rect x="1115" y="176" width="330" height="84" rx="8" fill="#fff" stroke="#445" stroke-width="1.3"/>
+<text x="1280.0" y="214.0" font-size="12" text-anchor="middle" font-weight="bold" fill="#111">QLoRATrainer (PEFT + KL Anchor)</text>
+<text x="1280.0" y="230.0" font-size="12" text-anchor="middle" fill="#111">(SUC-004) [REQ-9,14]</text>
+<rect x="1115" y="282" width="330" height="84" rx="8" fill="#fff" stroke="#445" stroke-width="1.3"/>
+<text x="1280.0" y="320.0" font-size="12" text-anchor="middle" font-weight="bold" fill="#111">GGUFLoRAConverter</text>
+<text x="1280.0" y="336.0" font-size="12" text-anchor="middle" fill="#111">(SUC-005) [DEC-001]</text>
+<rect x="1115" y="388" width="330" height="84" rx="8" fill="#fff" stroke="#445" stroke-width="1.3"/>
+<text x="1280.0" y="426.0" font-size="12" text-anchor="middle" font-weight="bold" fill="#111">ParityEvaluator</text>
+<text x="1280.0" y="442.0" font-size="12" text-anchor="middle" fill="#111">(SUC-005) [REQ-10,20]</text>
+<rect x="1115" y="494" width="330" height="84" rx="8" fill="#fff" stroke="#445" stroke-width="1.3"/>
+<text x="1280.0" y="532.0" font-size="12" text-anchor="middle" font-weight="bold" fill="#111">AdapterRegistry Atomic Swap</text>
+<text x="1280.0" y="548.0" font-size="12" text-anchor="middle" fill="#111">(SUC-006) [REQ-11,12,13,14]</text>
+<text x="40" y="862" font-size="11" fill="#555">Solid arrow: pipeline flow or read. Dashed arrow: write to SQLite / artifact store. Source: hybrid-architecture.md</text>
+</svg>
