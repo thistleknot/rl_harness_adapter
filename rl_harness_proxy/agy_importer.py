@@ -70,9 +70,11 @@ def extract_agy_trajectories(transcript_path: str | Path) -> list[dict[str, Any]
         except json.JSONDecodeError:
             continue
         msg = obj.get("message") or obj
-        role = msg.get("role") or obj.get("type")
-        content = msg.get("content")
-        if role == "user":
+        otype = obj.get("type")
+        role = msg.get("role") or otype
+
+        if otype == "USER_INPUT" or role == "user":
+            content = obj.get("content") if otype == "USER_INPUT" else msg.get("content")
             if isinstance(content, str) and content.strip():
                 last_user = content.strip()
             elif isinstance(content, list):
@@ -82,8 +84,36 @@ def extract_agy_trajectories(transcript_path: str | Path) -> list[dict[str, Any]
                     last_user = joined
             continue
 
+        if otype == "PLANNER_RESPONSE":
+            if not last_user:
+                continue
+            reasoning = str(obj.get("thinking") or "").strip()
+            body = str(obj.get("content") or "").strip()
+            tool_calls = []
+            for idx, tc in enumerate(obj.get("tool_calls") or []):
+                if not isinstance(tc, dict):
+                    continue
+                tr = translate_agy_tool_call(tc.get("name", ""), tc.get("args") or tc.get("arguments") or {})
+                if tr is not None:
+                    oc_name, oc_args = tr
+                    tool_calls.append({
+                        "id": tc.get("id") or f"agy_{idx}",
+                        "type": "function",
+                        "function": {"name": oc_name, "arguments": json.dumps(oc_args)},
+                    })
+            if not tool_calls and not body:
+                continue
+            assistant_msg: dict[str, Any] = {"role": "assistant", "content": body}
+            if reasoning:
+                assistant_msg["reasoning_content"] = reasoning
+            if tool_calls:
+                assistant_msg["tool_calls"] = tool_calls
+            turns.append({"messages": [{"role": "user", "content": last_user}], "response": assistant_msg})
+            continue
+
         if role != "assistant" or not last_user:
             continue
+        content = msg.get("content")
 
         reasoning_parts: list[str] = []
         text_parts: list[str] = []
@@ -167,3 +197,48 @@ def import_agy_transcript(
         )
         inserted += 1
     return inserted
+
+
+def import_all_agy_transcripts(
+    store: ProxyStore,
+    brain_root: str | Path | None = None,
+    *,
+    bucket_id: str = "opencode:tool_orch",
+) -> dict[str, int]:
+    """Scan all Antigravity brain/*/transcript.jsonl files idempotently.
+
+    Skips conversations already imported (tracked via session_id='agy:<conv_id>').
+    Returns {'files_scanned': N, 'files_imported': M, 'turns_inserted': K}.
+    """
+    root = Path(brain_root) if brain_root else (Path.home() / ".gemini" / "antigravity-cli" / "brain")
+    if not root.is_dir():
+        return {"files_scanned": 0, "files_imported": 0, "turns_inserted": 0}
+
+    with store.connect() as con:
+        seen_sessions = {
+            r[0]
+            for r in con.execute(
+                "SELECT DISTINCT session_id FROM trajectories WHERE session_id LIKE 'agy:%'"
+            ).fetchall()
+        }
+
+    files_scanned = 0
+    files_imported = 0
+    turns_inserted = 0
+    for transcript in sorted(root.glob("*/.system_generated/logs/transcript.jsonl")):
+        files_scanned += 1
+        conv_id = transcript.parents[2].name
+        sess_id = f"agy:{conv_id}"
+        if sess_id in seen_sessions:
+            continue
+        count = import_agy_transcript(store, transcript, bucket_id=bucket_id, session_id=sess_id)
+        if count > 0:
+            files_imported += 1
+            turns_inserted += count
+            seen_sessions.add(sess_id)
+
+    return {
+        "files_scanned": files_scanned,
+        "files_imported": files_imported,
+        "turns_inserted": turns_inserted,
+    }

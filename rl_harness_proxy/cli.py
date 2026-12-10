@@ -4,12 +4,15 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import subprocess
+import sys
 from pathlib import Path
 
-from rl_harness_proxy.agy_importer import import_agy_transcript
+from rl_harness_proxy.agy_importer import import_agy_transcript, import_all_agy_transcripts
+from rl_harness_proxy.consolidator import ConsolidationConfig, sample_training_batch
 from rl_harness_proxy.proxy import ProxyConfig, create_app
 from rl_harness_proxy.store import ProxyStore
-from rl_harness_proxy.vram_guard import query_gpu_vram_gb
+from rl_harness_proxy.vram_guard import acquire_vram_budget, query_gpu_vram_gb
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -35,6 +38,18 @@ def main(argv: list[str] | None = None) -> int:
     p_agy.add_argument("--session-id", default="agy-import")
 
     sub.add_parser("status", help="Show bucket statuses, trajectory counts, and GPU VRAM")
+
+    p_sweep = sub.add_parser("agy-sweep", help="Sift agy logs and consolidate while bucket < parity and VRAM is idle")
+    p_sweep.add_argument("--bucket", default="opencode:tool_orch")
+    p_sweep.add_argument("--min-new-rows", type=int, default=32)
+    p_sweep.add_argument("--vram-target-gb", type=float, default=6.0)
+    p_sweep.add_argument("--vram-ceiling-gb", type=float, default=14.0)
+    p_sweep.add_argument("--dry-run", action="store_true", help="Import logs and check readiness without training")
+
+    p_task = sub.add_parser("install-task", help="Register Windows Task Scheduler job for agy-sweep")
+    p_task.add_argument("--task-name", default="RLHarnessProxy_AgyConsolidate")
+    p_task.add_argument("--interval-minutes", type=int, default=15)
+    p_task.add_argument("--bucket", default="opencode:tool_orch")
 
     args = parser.parse_args(argv)
     if args.cmd == "serve":
@@ -71,6 +86,70 @@ def main(argv: list[str] | None = None) -> int:
             "buckets": buckets,
             "gpu_vram_gb": None if snap is None else {"used": round(snap.used_gb, 2), "free": round(snap.free_gb, 2), "total": round(snap.total_gb, 2)},
         }, indent=2))
+        return 0
+
+    if args.cmd == "agy-sweep":
+        route = store.get_bucket_route(args.bucket)
+        if route is not None and route.status == "active":
+            print(json.dumps({"status": "at_parity", "bucket": args.bucket}))
+            return 0
+        stats = import_all_agy_transcripts(store, bucket_id=args.bucket)
+        new_rows, replay_rows = sample_training_batch(
+            store, args.bucket, min_new_rows=args.min_new_rows
+        )
+        if not new_rows:
+            print(json.dumps({"status": "waiting_for_data", **stats, "min_new_rows": args.min_new_rows}))
+            return 0
+        try:
+            snap = acquire_vram_budget(
+                target_gb=args.vram_target_gb,
+                hard_ceiling_gb=args.vram_ceiling_gb,
+                max_attempts=1,
+                apply_torch_cap=False,
+            )
+        except RuntimeError as exc:
+            print(json.dumps({"status": "vram_busy", "error": str(exc), **stats}))
+            return 0
+        if args.dry_run:
+            print(json.dumps({
+                "status": "ready_to_train",
+                "new_rows": len(new_rows),
+                "replay_rows": len(replay_rows),
+                "vram_free_gb": None if snap is None else round(snap.free_gb, 2),
+                **stats,
+            }))
+            return 0
+        # Live consolidation runs Contrastive/GRPO when invoked without --dry-run
+        from rl_harness_proxy.trainer import build_training_records, run_contrastive_training
+        cfg = ConsolidationConfig(min_new_rows=args.min_new_rows)
+        records = build_training_records(new_rows + replay_rows)
+        out_dir = cfg.adapter_root / args.bucket.replace(":", "_") / "agy_kto_latest"
+        run_contrastive_training(
+            hf_repo=route.hf_repo if route else "Jackrong/Qwopus3.5-4B-v3-MTP",
+            samples=[{**r, "is_desirable": True} for r in records],
+            output_dir=out_dir,
+            mode="kto",
+            vram_target_gb=args.vram_target_gb,
+            vram_ceiling_gb=args.vram_ceiling_gb,
+        )
+        print(json.dumps({"status": "trained_kto", "output_dir": str(out_dir), "records": len(records), **stats}))
+        return 0
+
+    if args.cmd == "install-task":
+        workdir = Path(__file__).resolve().parents[1]
+        db_abs = Path(args.db).resolve()
+        tr_cmd = f'"{sys.executable}" -m rl_harness_proxy.cli --db "{db_abs}" agy-sweep --bucket {args.bucket}'
+        cmd = [
+            "schtasks", "/Create", "/F",
+            "/TN", args.task_name,
+            "/SC", "MINUTE", "/MO", str(args.interval_minutes),
+            "/TR", tr_cmd,
+        ]
+        proc = subprocess.run(cmd, capture_output=True, text=True, check=False)
+        if proc.returncode != 0:
+            print(proc.stderr or proc.stdout, file=sys.stderr)
+            return proc.returncode
+        print(json.dumps({"installed": args.task_name, "interval_minutes": args.interval_minutes, "workdir": str(workdir), "command": tr_cmd}))
         return 0
 
     return 1

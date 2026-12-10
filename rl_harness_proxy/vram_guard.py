@@ -57,16 +57,18 @@ def acquire_vram_budget(
     target_gb: float = 6.0,
     hard_ceiling_gb: float = 14.0,
     total_limit_gb: float = 16.0,
+    max_preloaded_gb: float = 4.0,
     wait_seconds: float = 900.0,
     max_attempts: int = 3,
     probe_fn: Callable[[], VramSnapshot | None] = query_gpu_vram_gb,
     sleep_fn: Callable[[float], None] = time.sleep,
     apply_torch_cap: bool = True,
 ) -> VramSnapshot | None:
-    """Ensure GPU has headroom for target_gb without exceeding hard_ceiling_gb.
+    """Ensure GPU has headroom for target_gb and is not already under >4GB VRAM pressure.
 
-    If projected usage (used_gb + target_gb) exceeds total_limit_gb (or hard_ceiling_gb),
-    waits wait_seconds (default 900s) and re-checks up to max_attempts (default 3) times.
+    Refuses to start if preloaded VRAM > max_preloaded_gb (4.0 GB), or if
+    used_gb + target_gb exceeds hard_ceiling_gb (14.0 GB) / total_limit_gb (16.0 GB).
+    Waits wait_seconds (default 900s) and re-checks up to max_attempts (default 3) times.
     """
     for attempt in range(1, max_attempts + 1):
         snap = probe_fn()
@@ -74,7 +76,11 @@ def acquire_vram_budget(
             return None
 
         projected = snap.used_gb + target_gb
-        if projected <= hard_ceiling_gb and snap.free_gb >= target_gb:
+        if (
+            snap.used_gb <= max_preloaded_gb
+            and projected <= hard_ceiling_gb
+            and snap.free_gb >= target_gb
+        ):
             if apply_torch_cap:
                 try:
                     import torch
@@ -85,10 +91,14 @@ def acquire_vram_budget(
                     pass
             return snap
 
+        reason = (
+            f"preloaded={snap.used_gb:.2f}GB>{max_preloaded_gb:.2f}GB"
+            if snap.used_gb > max_preloaded_gb
+            else f"projected={projected:.2f}GB>ceiling={hard_ceiling_gb:.2f}GB"
+        )
         msg = (
-            f"[vram_guard] attempt {attempt}/{max_attempts}: "
-            f"used={snap.used_gb:.2f}GB + target={target_gb:.2f}GB = {projected:.2f}GB "
-            f"(ceiling={hard_ceiling_gb:.2f}GB, limit={total_limit_gb:.2f}GB, free={snap.free_gb:.2f}GB)"
+            f"[vram_guard] attempt {attempt}/{max_attempts}: {reason} "
+            f"(free={snap.free_gb:.2f}GB, limit={total_limit_gb:.2f}GB)"
         )
         print(msg, flush=True)
         if attempt < max_attempts:
@@ -96,5 +106,5 @@ def acquire_vram_budget(
 
     raise RuntimeError(
         f"VRAM budget unavailable after {max_attempts} attempts "
-        f"(target={target_gb:.2f}GB, ceiling={hard_ceiling_gb:.2f}GB)"
+        f"(max_preloaded={max_preloaded_gb:.2f}GB, target={target_gb:.2f}GB, ceiling={hard_ceiling_gb:.2f}GB)"
     )

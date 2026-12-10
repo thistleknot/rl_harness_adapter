@@ -438,6 +438,17 @@ def test_vram_guard_wait_and_retry_on_busy_gpu() -> None:
         )
     assert sleeps2 == [900.0, 900.0]
 
+    # Case 3: >4 GB preloaded (even if <14 GB projected) -> refuse until clear
+    with pytest.raises(RuntimeError, match="VRAM budget unavailable"):
+        acquire_vram_budget(
+            target_gb=6.0,
+            hard_ceiling_gb=14.0,
+            max_preloaded_gb=4.0,
+            max_attempts=1,
+            probe_fn=lambda: VramSnapshot(used_gb=5.2, free_gb=10.8, total_gb=16.0),
+            apply_torch_cap=False,
+        )
+
 
 def test_agy_importer_and_cli(tmp_path: Path) -> None:
     from rl_harness_proxy.agy_importer import import_agy_transcript
@@ -587,3 +598,35 @@ def test_custom_oracle_override_routing(tmp_path: Path, monkeypatch) -> None:
     assert captured["url"] == "http://127.0.0.1:4000/v1/chat/completions"
     assert captured["model"] == "party-oracle"
     assert captured["auth"] == "Bearer litellm-test-key"
+
+
+def test_import_all_agy_planner_response_and_sweep(tmp_path: Path) -> None:
+    from rl_harness_proxy.agy_importer import import_all_agy_transcripts
+    from rl_harness_proxy.cli import main as cli_main
+
+    brain = tmp_path / "brain"
+    conv_log = brain / "conv-123" / ".system_generated" / "logs" / "transcript.jsonl"
+    conv_log.parent.mkdir(parents=True)
+    conv_log.write_text(
+        "\n".join([
+            json.dumps({"type": "USER_INPUT", "content": "Check app.py"}),
+            json.dumps({
+                "type": "PLANNER_RESPONSE",
+                "thinking": "Need to read app.py first.",
+                "tool_calls": [{"name": "read_file", "args": {"Path": "app.py"}}],
+            }),
+        ]) + "\n",
+        encoding="utf-8",
+    )
+
+    db_path = tmp_path / "sweep.db"
+    store = ProxyStore(db_path)
+    s1 = import_all_agy_transcripts(store, brain_root=brain, bucket_id="opencode:tool_orch")
+    assert s1 == {"files_scanned": 1, "files_imported": 1, "turns_inserted": 1}
+    # Second scan is idempotent
+    s2 = import_all_agy_transcripts(store, brain_root=brain, bucket_id="opencode:tool_orch")
+    assert s2 == {"files_scanned": 1, "files_imported": 0, "turns_inserted": 0}
+
+    # At parity -> agy-sweep exits 0 immediately
+    store.set_bucket_status("opencode:tool_orch", "active", gguf_path="adapter.gguf")
+    assert cli_main(["--db", str(db_path), "agy-sweep", "--bucket", "opencode:tool_orch"]) == 0

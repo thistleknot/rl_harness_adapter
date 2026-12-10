@@ -55,9 +55,11 @@ C:\Users\user\py310\Scripts\python.exe -m rl_harness_proxy.cli import-agy path\t
 - **`opencode` & `pi`:** Managed via `~/.harness/adapter.py --target opencode` and `--target pi` (projects `rl-proxy-outcomes.js` / `rl-proxy-outcomes.ts` and registers `rl-proxy` at `http://127.0.0.1:4010/h/opencode/v1`).
 - **`hermes`:** Point `hermes chat --base-url http://127.0.0.1:4010/h/hermes/v1 --api-key local-proxy`.
 
-### 4. Inspect Status & Run Hybrid GRPO Parity Eval
+### 4. Inspect Status, Schedule Background `agy` Consolidation & Run Parity Eval
 ```powershell
 C:\Users\user\py310\Scripts\python.exe -m rl_harness_proxy.cli status
+C:\Users\user\py310\Scripts\python.exe -m rl_harness_proxy.cli agy-sweep --dry-run
+C:\Users\user\py310\Scripts\python.exe -m rl_harness_proxy.cli install-task --interval-minutes 15
 C:\Users\user\py310\Scripts\python.exe scripts/run_hybrid_grpo_parity.py
 ```
 
@@ -70,7 +72,7 @@ C:\Users\user\py310\Scripts\python.exe scripts/run_hybrid_grpo_parity.py
 | **Reasoning & Image-Safe Filtering** | Preserves `<think>` + `tool_calls`, rejects malformed schemas/loops, truncates failed multi-turn rollouts at first error (`slice_rollout_at_first_failure`), and normalizes multimodal `image_url` inputs. | [trace_filter.py](rl_harness_proxy/trace_filter.py) |
 | **Off-Policy & Hybrid RL** | Supports Hybrid Off/On-Policy GRPO (Schulman k3 KL), Offline DPO, Zero-Rollout KTO, and Organic `(y_w, y_l)` session pairing. | [trainer.py](rl_harness_proxy/trainer.py) |
 | **Cross-Harness Log Translators** | Imports external conversation logs with verifiers (`agy` implemented; extensible adapters for `codex` and `claude`). | [agy_importer.py](rl_harness_proxy/agy_importer.py) |
-| **Auto-Rank & <=6 GB VRAM Guard** | Selects minimum LoRA rank from dataset surprise in bits (`rank.md`), targets `<= 6 GB` VRAM (`14 GB` ceiling, `900s x 3` retry on contention). | [vram_guard.py](rl_harness_proxy/vram_guard.py) |
+| **Auto-Rank & <=6 GB VRAM Guard** | Selects minimum LoRA rank from dataset surprise in bits (`rank.md`), refuses offline training if `> 4 GB` VRAM is preloaded, targets `<= 6 GB` (`14 GB` ceiling, `900s x 3` retry). | [vram_guard.py](rl_harness_proxy/vram_guard.py) |
 | **GGUF Export & Parity Gate** | Converts PEFT LoRA to `adapter.gguf` for `llama-server --lora` and promotes only on leak-free held-out parity. | [gguf_lora.py](rl_harness_proxy/gguf_lora.py), [evaluator.py](rl_harness_proxy/evaluator.py) |
 
 ## Observed Parity Results (`Kestrel-4B-Coder-Q4_K_M.gguf`)
