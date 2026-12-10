@@ -83,9 +83,24 @@ C:\Users\user\py310\Scripts\python.exe scripts/run_hybrid_grpo_parity.py
 | Pure QLoRA SFT | 6 items | `0.8333` | `0.8333` | `+0.0000` |
 | **Hybrid Off/On-Policy GRPO + k3 KL** | 12 items | `0.6667` | **`0.7500`** | **`+0.0833`** |
 
+## Differences vs. Upstream HF `trl-recipes` & What We Patched
+
+This project adapts [trl-lib/trl-recipes](https://huggingface.co/spaces/trl-lib/trl-recipes) (`guides/multi-harness-rl`) and [harness-hub/harness-adapters](https://huggingface.co/datasets/harness-hub/harness-adapters) for single-GPU Windows workstations:
+
+| Dimension | Upstream HF `trl-recipes` | `rl_harness_adapter` (Local Windows) |
+|---|---|---|
+| **Runtime & OS** | Linux + `2x H200` HF Jobs + Docker/Harbor | Windows 11 + single 16 GB GPU (`<= 6 GB` training budget, `> 4 GB` preloaded VRAM gate, `900s x 3` retry) |
+| **Inference Serving** | `vLLM` (`--enable-lora`) | `llama-server --lora` (`adapter.gguf` via vendored `convert_lora_to_gguf.py`) or Ollama base GGUF |
+| **Training Signal** | Online-only `AsyncGRPOTrainer` | Hybrid Off/On-Policy GRPO (Schulman k3 KL + hint-injected `0/G` fallback), Offline DPO, Zero-Rollout KTO, and Organic `(y_w, y_l)` pairs |
+| **Log Ingestion & Credit** | Harbor sandbox rollouts | Live `opencode`/`pi`/`hermes` proxy + `agy` (`USER_INPUT`/`PLANNER_RESPONSE`) / `codex` / `claude` translators + `slice_rollout_at_first_failure` |
+| **Incorporated HF Findings** | `safeagents`, `Repo2RLEnvs`, tool-call bonus, mixed-difficulty filter | All 4 ported locally (`safeagents.py`, `repo2rl.py`, `1.0 + 0.1*clip(1 - n_calls/30, 0, 1)`, `0 < pass_rate < 1`) |
+| **Background Automation** | Manual HF Jobs launch | Windows Task Scheduler (`agy-sweep` + `install-task`) sifting `agy` logs until parity |
+
 ## Credits & References
 
-Built on the **Hugging Face Harness Adapters** methodology:
+Built on the **Hugging Face Harness Adapters** ecosystem:
+- [trl-lib/trl-recipes](https://huggingface.co/spaces/trl-lib/trl-recipes) (HF Space — `multi-harness-rl` & `openenv-coding-tasks` recipes)
+- [harness-hub/harness-adapters](https://huggingface.co/datasets/harness-hub/harness-adapters) & [hf.co/harness-hub](https://huggingface.co/harness-hub)
 - [Harness Adapters](https://huggingface.co/blog/harness-hub/harness-adapters) (`Repo2RLEnvs`, `safeagents`, per-harness LoRAs)
 - [Harness Adapters at Scale](https://huggingface.co/blog/harness-adapters-at-scale) (`AsyncGRPOTrainer`, cross-harness super-adapters)
 - [Harness Adapters for All](https://huggingface.co/blog/harness-adapters-for-all) (task-difficulty qualification, token efficiency)
