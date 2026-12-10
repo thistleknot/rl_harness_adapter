@@ -39,6 +39,8 @@ def test_seeded_models_and_harnesses(tmp_path: Path) -> None:
     assert "Kestrel-4B-Coder-Q4_K_M.gguf" in route_coder.gguf_ref
     for hid in ("opencode", "harness", "pi", "hermes"):
         assert store.get_harness(hid) is not None
+    for bid in ("hermes:tool_orch", "hermes:coder", "hermes:oracle_debug"):
+        assert store.get_bucket_route(bid) is not None
 
 
 def test_reasoning_trace_extraction_and_validation() -> None:

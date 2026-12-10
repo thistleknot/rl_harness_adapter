@@ -214,6 +214,8 @@ class ProxyStore:
                 ("harness:tool_orch", "tool_orch", "harness", "qwopus35-4b-v3-mtp", "qwen/qwen3.8-flash", "shadow"),
                 ("pi:tool_orch", "tool_orch", "pi", "qwopus35-4b-v3-mtp", "qwen/qwen3.8-flash", "shadow"),
                 ("hermes:tool_orch", "tool_orch", "hermes", "qwopus35-4b-v3-mtp", "qwen/qwen3.8-flash", "shadow"),
+                ("hermes:coder", "coder", "hermes", "kestrel-4b-coder", "qwen/qwen3.8-flash", "shadow"),
+                ("hermes:oracle_debug", "oracle_debug", "hermes", "qwopus35-4b-v3-mtp", "qwen/qwen3.8-flash", "oracle_only"),
             ]
             con.executemany(
                 """INSERT OR IGNORE INTO adapter_buckets
