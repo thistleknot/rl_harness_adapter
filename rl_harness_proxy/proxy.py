@@ -13,7 +13,7 @@ from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import BaseModel
 
 from rl_harness_proxy.store import BucketRoute, ProxyStore
-from rl_harness_proxy.trace_filter import analyze_response_trace
+from rl_harness_proxy.trace_filter import analyze_response_trace, extract_text_from_content
 
 
 @dataclass
@@ -42,10 +42,7 @@ def classify_bucket_name(payload: dict[str, Any], headers: dict[str, str]) -> st
         return str(explicit)
 
     messages = payload.get("messages") or []
-    last_text = ""
-    if messages:
-        content = messages[-1].get("content", "")
-        last_text = content if isinstance(content, str) else json.dumps(content)
+    last_text = extract_text_from_content(messages[-1].get("content")) if messages else ""
     lower = last_text.lower()
     if any(k in lower for k in ("traceback", "segfault", "deadlock", "architect")):
         return "oracle_debug"

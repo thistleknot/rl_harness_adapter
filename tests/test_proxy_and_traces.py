@@ -15,7 +15,7 @@ from rl_harness_proxy.consolidator import (
 )
 from rl_harness_proxy.evaluator import evaluate_held_out_parity
 from rl_harness_proxy.gguf_lora import convert_peft_to_gguf_lora
-from rl_harness_proxy.proxy import ProxyConfig, assemble_sse_chunks, create_app
+from rl_harness_proxy.proxy import ProxyConfig, assemble_sse_chunks, classify_bucket_name, create_app
 from rl_harness_proxy.store import ProxyStore
 from rl_harness_proxy.trace_filter import (
     analyze_response_trace,
@@ -527,3 +527,28 @@ def test_slice_rollout_at_first_failure() -> None:
     # With gamma decay=0.5: t=0 -> 0.25, t=1 -> 0.5, t=2 -> 1.0
     decayed = slice_rollout_at_first_failure(turns, first_fail_idx=2, gamma=0.5)
     assert [t["loss_weight"] for t in decayed] == [0.25, 0.5, 1.0]
+
+
+def test_multimodal_image_url_handling() -> None:
+    from rl_harness_proxy.trace_filter import has_image_parts
+
+    mm_msgs = [
+        {
+            "role": "user",
+            "content": [
+                {"type": "text", "text": "Fix the layout shown in this screenshot"},
+                {"type": "image_url", "image_url": {"url": "data:image/png;base64,AAAABBBB"}},
+            ],
+        }
+    ]
+    assert has_image_parts(mm_msgs) is True
+    assert classify_bucket_name({"messages": mm_msgs}, {}) == "coder"
+
+    formatted = format_training_messages(
+        json.dumps(mm_msgs),
+        json.dumps({"role": "assistant", "reasoning_content": "Inspecting layout.", "content": "Updated CSS."}),
+    )
+    assert formatted is not None
+    assert isinstance(formatted[0]["content"], str)
+    assert "[image]" in formatted[0]["content"]
+    assert "AAAABBBB" not in formatted[0]["content"]

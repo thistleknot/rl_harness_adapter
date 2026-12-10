@@ -177,13 +177,54 @@ def analyze_response_trace(
     )
 
 
+def extract_text_from_content(content: Any) -> str:
+    """Extract only text parts from string or OpenAI multimodal content arrays (skipping base64 image_url blobs)."""
+    if content is None:
+        return ""
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):
+        parts: list[str] = []
+        for item in content:
+            if isinstance(item, dict):
+                itype = item.get("type")
+                if itype == "text" and isinstance(item.get("text"), str):
+                    parts.append(item["text"])
+                elif itype in ("image_url", "image"):
+                    parts.append("[image]")
+        return "\n".join(parts)
+    return json.dumps(content, ensure_ascii=False)
+
+
+def has_image_parts(messages: list[dict[str, Any]]) -> bool:
+    """Return True if any message contains an image_url or image content part."""
+    for msg in messages:
+        content = msg.get("content")
+        if isinstance(content, list):
+            for item in content:
+                if isinstance(item, dict) and item.get("type") in ("image_url", "image"):
+                    return True
+    return False
+
+
+def normalize_messages_for_text_training(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Convert multimodal list content into chat-template-safe strings with [image] markers."""
+    out: list[dict[str, Any]] = []
+    for msg in messages:
+        copy = dict(msg)
+        if isinstance(copy.get("content"), list):
+            copy["content"] = extract_text_from_content(copy["content"])
+        out.append(copy)
+    return out
+
+
 def format_training_messages(
     messages_json: str,
     response_json: str,
     require_reasoning: bool = False,
 ) -> list[dict[str, Any]] | None:
     """Build normalized chat messages preserving <think>...</think> in the final assistant turn."""
-    messages = json.loads(messages_json)
+    messages = normalize_messages_for_text_training(json.loads(messages_json))
     response = json.loads(response_json)
     reasoning, clean_body, unclosed = extract_reasoning_and_body(response)
     if unclosed:
