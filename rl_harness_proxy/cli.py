@@ -10,6 +10,7 @@ from pathlib import Path
 
 from rl_harness_proxy.agy_importer import import_agy_transcript, import_all_agy_transcripts
 from rl_harness_proxy.consolidator import ConsolidationConfig, sample_training_batch
+from rl_harness_proxy.log_translators import import_all_sessions
 from rl_harness_proxy.proxy import ProxyConfig, create_app
 from rl_harness_proxy.store import ProxyStore
 from rl_harness_proxy.vram_guard import acquire_vram_budget, query_gpu_vram_gb
@@ -50,6 +51,14 @@ def main(argv: list[str] | None = None) -> int:
     p_task.add_argument("--task-name", default="RLHarnessProxy_AgyConsolidate")
     p_task.add_argument("--interval-minutes", type=int, default=15)
     p_task.add_argument("--bucket", default="opencode:tool_orch")
+
+    p_logs = sub.add_parser("import-logs", help="Import all Claude Code or Codex CLI session logs")
+    p_logs.add_argument("source", choices=["claude", "codex", "agy"])
+    p_logs.add_argument("--bucket", default="opencode:tool_orch")
+
+    p_svc = sub.add_parser("install-service", help="Register ONLOGON Windows Task Scheduler job for rl-proxy serve")
+    p_svc.add_argument("--task-name", default="RLHarnessProxy_Serve")
+    p_svc.add_argument("--port", type=int, default=4010)
 
     args = parser.parse_args(argv)
     if args.cmd == "serve":
@@ -150,6 +159,25 @@ def main(argv: list[str] | None = None) -> int:
             print(proc.stderr or proc.stdout, file=sys.stderr)
             return proc.returncode
         print(json.dumps({"installed": args.task_name, "interval_minutes": args.interval_minutes, "workdir": str(workdir), "command": tr_cmd}))
+        return 0
+
+    if args.cmd == "import-logs":
+        if args.source == "agy":
+            res = import_all_agy_transcripts(store, bucket_id=args.bucket)
+        else:
+            res = import_all_sessions(store, args.source, bucket_id=args.bucket)
+        print(json.dumps({"source": args.source, **res}))
+        return 0
+
+    if args.cmd == "install-service":
+        db_abs = Path(args.db).resolve()
+        tr_cmd = f'"{sys.executable}" -m rl_harness_proxy.cli --db "{db_abs}" serve --port {args.port}'
+        cmd = ["schtasks", "/Create", "/F", "/TN", args.task_name, "/SC", "ONLOGON", "/TR", tr_cmd]
+        proc = subprocess.run(cmd, capture_output=True, text=True, check=False)
+        if proc.returncode != 0:
+            print(proc.stderr or proc.stdout, file=sys.stderr)
+            return proc.returncode
+        print(json.dumps({"installed_service": args.task_name, "trigger": "ONLOGON", "command": tr_cmd}))
         return 0
 
     return 1

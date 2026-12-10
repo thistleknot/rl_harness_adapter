@@ -6,7 +6,7 @@ from pathlib import Path
 from typing import Any
 
 from rl_harness_proxy.trace_filter import format_training_messages
-from rl_harness_proxy.vram_guard import acquire_vram_budget
+from rl_harness_proxy.vram_guard import acquire_vram_budget, select_training_device
 
 LORA_TARGET_MODULES = ["q_proj", "k_proj", "v_proj", "o_proj", "gate_proj", "up_proj", "down_proj"]
 
@@ -124,6 +124,30 @@ def _load_4bit_base(hf_repo: str) -> tuple[Any, Any]:
         hf_repo, quantization_config=bnb_cfg, device_map="auto", trust_remote_code=True,
     )
     return tokenizer, model
+
+
+def _load_base_for_device(hf_repo: str, device: str) -> tuple[Any, Any]:
+    """Load 4-bit nf4 on CUDA or float32 on CPU when GPU is contended."""
+    if device != "cpu":
+        return _load_4bit_base(hf_repo)
+    import torch
+    from transformers import AutoModelForCausalLM, AutoTokenizer
+
+    tokenizer = AutoTokenizer.from_pretrained(hf_repo, trust_remote_code=True)
+    if tokenizer.pad_token is None:
+        tokenizer.pad_token = tokenizer.eos_token
+    model = AutoModelForCausalLM.from_pretrained(
+        hf_repo, torch_dtype=torch.float32, device_map={"": "cpu"}, trust_remote_code=True,
+    )
+    return tokenizer, model
+
+
+def _make_optimizer(model: Any, lr: float, device: str) -> Any:
+    if device == "cpu":
+        import torch
+        return torch.optim.AdamW([p for p in model.parameters() if p.requires_grad], lr=lr)
+    from bitsandbytes.optim import PagedAdamW8bit
+    return PagedAdamW8bit(model.parameters(), lr=lr)
 
 
 def measure_dataset_bits(
@@ -308,19 +332,21 @@ def run_hybrid_grpo_training(
     max_length: int = 1024,
     vram_target_gb: float = 6.0,
     vram_ceiling_gb: float = 14.0,
+    allow_cpu_fallback: bool = True,
 ) -> Path:
-    """Run 4-bit QLoRA hybrid off-policy/on-policy GRPO with Schulman k3 KL anchor."""
+    """Run 4-bit QLoRA (or CPU fallback) hybrid off-policy/on-policy GRPO with Schulman k3 KL anchor."""
     import gc
     import math
     import torch
-    from bitsandbytes.optim import PagedAdamW8bit
     from peft import LoraConfig, PeftModel, get_peft_model, prepare_model_for_kbit_training
 
-    acquire_vram_budget(target_gb=vram_target_gb, hard_ceiling_gb=vram_ceiling_gb)
+    device = select_training_device(
+        target_gb=vram_target_gb, hard_ceiling_gb=vram_ceiling_gb, allow_cpu_fallback=allow_cpu_fallback
+    )
     out = Path(output_dir)
     out.mkdir(parents=True, exist_ok=True)
 
-    tokenizer, base_model = _load_4bit_base(hf_repo)
+    tokenizer, base_model = _load_base_for_device(hf_repo, device)
     base_model.config.use_cache = False
 
     if lora_r <= 0 and not (init_adapter and Path(init_adapter).exists()):
@@ -346,7 +372,8 @@ def run_hybrid_grpo_training(
         lora_r = estimate_min_lora_rank(nats / math.log(2.0), params_per_rank)
         print(f"[rank.md] dataset_bits={nats / math.log(2.0):.0f} params_per_rank={params_per_rank} -> lora_r={lora_r}", flush=True)
 
-    base_model = prepare_model_for_kbit_training(base_model, use_gradient_checkpointing=True)
+    if device != "cpu":
+        base_model = prepare_model_for_kbit_training(base_model, use_gradient_checkpointing=True)
 
     if init_adapter and Path(init_adapter).exists():
         model = PeftModel.from_pretrained(base_model, str(init_adapter), is_trainable=True)
@@ -361,7 +388,7 @@ def run_hybrid_grpo_training(
         )
         model = get_peft_model(base_model, lora_cfg)
 
-    optimizer = PagedAdamW8bit(model.parameters(), lr=lr)
+    optimizer = _make_optimizer(model, lr, device)
     model.train()
 
     for epoch in range(epochs):
@@ -521,23 +548,26 @@ def run_contrastive_training(
     max_length: int = 1024,
     vram_target_gb: float = 6.0,
     vram_ceiling_gb: float = 14.0,
+    allow_cpu_fallback: bool = True,
 ) -> Path:
-    """Run <=6GB VRAM-guarded Offline DPO (paired winner/loser) or KTO (unpaired +/-) training."""
+    """Run <=6GB VRAM-guarded (or CPU fallback) Offline DPO or KTO training."""
     import gc
     import torch
-    from bitsandbytes.optim import PagedAdamW8bit
     from peft import LoraConfig, PeftModel, get_peft_model, prepare_model_for_kbit_training
 
     if mode not in ("dpo", "kto"):
         raise ValueError(f"Unsupported contrastive mode: {mode}")
 
-    acquire_vram_budget(target_gb=vram_target_gb, hard_ceiling_gb=vram_ceiling_gb)
+    device = select_training_device(
+        target_gb=vram_target_gb, hard_ceiling_gb=vram_ceiling_gb, allow_cpu_fallback=allow_cpu_fallback
+    )
     out = Path(output_dir)
     out.mkdir(parents=True, exist_ok=True)
 
-    tokenizer, base_model = _load_4bit_base(hf_repo)
+    tokenizer, base_model = _load_base_for_device(hf_repo, device)
     base_model.config.use_cache = False
-    base_model = prepare_model_for_kbit_training(base_model, use_gradient_checkpointing=True)
+    if device != "cpu":
+        base_model = prepare_model_for_kbit_training(base_model, use_gradient_checkpointing=True)
 
     if init_adapter and Path(init_adapter).exists():
         model = PeftModel.from_pretrained(base_model, str(init_adapter), is_trainable=True)
@@ -552,7 +582,7 @@ def run_contrastive_training(
         )
         model = get_peft_model(base_model, lora_cfg)
 
-    optimizer = PagedAdamW8bit(model.parameters(), lr=lr)
+    optimizer = _make_optimizer(model, lr, device)
     model.train()
 
     def _completion_logps(item: dict[str, Any]) -> tuple[Any, Any] | None:

@@ -669,3 +669,66 @@ def test_safeagents_reward_bonus_and_repo2rl(tmp_path: Path) -> None:
     assert len(tasks) == 1 and tasks[0].verifier_cmd == "pytest -q"
     assert is_mixed_difficulty_group([0.0, 1.05, 0.0]) is True
     assert is_mixed_difficulty_group([1.05, 1.05]) is False
+
+
+def test_claude_codex_translators_repo2rl_runner_and_cpu_fallback(tmp_path: Path) -> None:
+    from rl_harness_proxy.log_translators import import_all_sessions
+    from rl_harness_proxy.repo2rl import SynthesizedRLTask, collect_repo2rl_grpo_groups
+    from rl_harness_proxy.vram_guard import VramSnapshot, select_training_device
+
+    # 1. CPU fallback when GPU has >4GB preloaded
+    dev = select_training_device(
+        target_gb=6.0,
+        max_preloaded_gb=4.0,
+        allow_cpu_fallback=True,
+        probe_fn=lambda: VramSnapshot(used_gb=8.5, free_gb=7.5, total_gb=16.0),
+    )
+    assert dev == "cpu"
+
+    # 2. Claude Code & Codex CLI session translators
+    claude_dir = tmp_path / "claude" / "proj1"
+    claude_dir.mkdir(parents=True)
+    (claude_dir / "sess1.jsonl").write_text(
+        "\n".join([
+            json.dumps({"type": "user", "message": {"role": "user", "content": "Read foo.py"}}),
+            json.dumps({"type": "assistant", "message": {"role": "assistant", "content": [
+                {"type": "thinking", "thinking": "Inspect foo.py."},
+                {"type": "tool_use", "id": "c1", "name": "Read", "input": {"file_path": "foo.py"}},
+            ]}}),
+        ]) + "\n",
+        encoding="utf-8",
+    )
+    codex_dir = tmp_path / "codex" / "2026"
+    codex_dir.mkdir(parents=True)
+    (codex_dir / "rollout-1.jsonl").write_text(
+        "\n".join([
+            json.dumps({"type": "response_item", "payload": {"type": "message", "role": "user", "content": [{"type": "input_text", "text": "Run pytest"}]}}),
+            json.dumps({"type": "response_item", "payload": {"type": "reasoning", "summary": [{"type": "summary_text", "text": "Use bash."}]}}),
+            json.dumps({"type": "response_item", "payload": {"type": "function_call", "call_id": "cx1", "name": "shell_command", "arguments": json.dumps({"command": "pytest -q"})}}),
+        ]) + "\n",
+        encoding="utf-8",
+    )
+
+    store = ProxyStore(tmp_path / "translators.db")
+    c_stats = import_all_sessions(store, "claude", root_dir=tmp_path / "claude")
+    x_stats = import_all_sessions(store, "codex", root_dir=tmp_path / "codex")
+    assert c_stats == {"files_scanned": 1, "files_imported": 1, "turns_inserted": 1}
+    assert x_stats == {"files_scanned": 1, "files_imported": 1, "turns_inserted": 1}
+
+    # 3. Repo2RL sandbox runner with hint-injected fallback on 0/G
+    task = SynthesizedRLTask(
+        trajectory_id=1,
+        bucket_id="opencode:tool_orch",
+        prompt="Run pytest",
+        verifier_cmd="pytest -q",
+        reference_response={"role": "assistant", "tool_calls": [{"id": "ref", "type": "function", "function": {"name": "bash", "arguments": "{\"command\":\"pytest -q\"}"}}]},
+    )
+    groups = collect_repo2rl_grpo_groups(
+        [task],
+        rollout_fn=lambda _t, g: [{"role": "assistant", "content": "nope"} for _ in range(g)],
+        verifier_fn=lambda _t, resp: bool(resp.get("tool_calls")),
+        group_size=3,
+    )
+    assert len(groups) == 1
+    assert [r["policy_source"] for r in groups[0]] == ["on_policy", "on_policy", "off_policy"]
+    assert groups[0][-1]["reward"] > 1.0

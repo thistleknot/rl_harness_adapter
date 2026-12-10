@@ -8,9 +8,12 @@ from __future__ import annotations
 
 import json
 import re
+import subprocess
 from dataclasses import dataclass
-from typing import Any
+from pathlib import Path
+from typing import Any, Callable
 
+from rl_harness_proxy.safeagents import compute_harness_reward, inspect_tool_calls
 from rl_harness_proxy.store import ProxyStore
 
 VERIFIER_CMD_RE = re.compile(r"\b(pytest|py\.test|python\s+-m\s+unittest|npm\s+test|cargo\s+test)\b", re.IGNORECASE)
@@ -86,3 +89,57 @@ def is_mixed_difficulty_group(rewards: list[float]) -> bool:
         return False
     passes = sum(1 for r in rewards if r > 0.0)
     return 0 < passes < len(rewards)
+
+
+def collect_repo2rl_grpo_groups(
+    tasks: list[SynthesizedRLTask],
+    *,
+    rollout_fn: Callable[[SynthesizedRLTask, int], list[dict[str, Any]]],
+    verifier_fn: Callable[[SynthesizedRLTask, dict[str, Any]], bool] | None = None,
+    group_size: int = 3,
+    tools: list[dict[str, Any]] | None = None,
+) -> list[list[dict[str, Any]]]:
+    """Run Repo2RL rollouts + verifier grading, SafeAgents checks, and hint-injected fallback.
+
+    For each synthesized task:
+    - Generates `group_size` candidate rollouts via `rollout_fn(task, group_size)`.
+    - Grades each candidate with `verifier_fn` (or `subprocess` on `task.verifier_cmd`),
+      enforces SafeAgents tool inspection, and scores `compute_harness_reward`.
+    - If `0/G` pass, injects `task.reference_response` as an `off_policy` win slot.
+    - Returns only non-zero-variance groups (`is_mixed_difficulty_group`).
+    """
+    groups: list[list[dict[str, Any]]] = []
+    for task in tasks:
+        candidates = rollout_fn(task, group_size)
+        group: list[dict[str, Any]] = []
+        for resp in candidates:
+            finding = inspect_tool_calls(resp)
+            if finding.blocked:
+                passed = False
+            elif verifier_fn is not None:
+                passed = verifier_fn(task, resp)
+            elif task.verifier_cmd:
+                proc = subprocess.run(task.verifier_cmd, shell=True, capture_output=True, text=True, timeout=30)
+                passed = proc.returncode == 0
+            else:
+                passed = bool(resp.get("tool_calls"))
+            n_calls = len(resp.get("tool_calls") or [])
+            reward = compute_harness_reward(passed, n_calls, safe_finding=finding)
+            group.append({
+                "messages": [{"role": "user", "content": task.prompt}, resp],
+                "tools": tools or [],
+                "reward": reward,
+                "policy_source": "on_policy",
+            })
+
+        if group and all(r["reward"] == 0.0 for r in group):
+            ref_calls = len(task.reference_response.get("tool_calls") or [])
+            group[-1] = {
+                "messages": [{"role": "user", "content": task.prompt}, task.reference_response],
+                "tools": tools or [],
+                "reward": compute_harness_reward(True, ref_calls),
+                "policy_source": "off_policy",
+            }
+        if is_mixed_difficulty_group([r["reward"] for r in group]):
+            groups.append(group)
+    return groups

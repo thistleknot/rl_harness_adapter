@@ -108,3 +108,36 @@ def acquire_vram_budget(
         f"VRAM budget unavailable after {max_attempts} attempts "
         f"(max_preloaded={max_preloaded_gb:.2f}GB, target={target_gb:.2f}GB, ceiling={hard_ceiling_gb:.2f}GB)"
     )
+
+
+def select_training_device(
+    *,
+    target_gb: float = 6.0,
+    hard_ceiling_gb: float = 14.0,
+    max_preloaded_gb: float = 4.0,
+    allow_cpu_fallback: bool = True,
+    probe_fn: Callable[[], VramSnapshot | None] = query_gpu_vram_gb,
+) -> str:
+    """Return 'cuda' when GPU has <=max_preloaded_gb and headroom, else 'cpu' if allowed."""
+    try:
+        import torch
+        cuda_ok = torch.cuda.is_available()
+    except Exception:
+        cuda_ok = False
+    if not cuda_ok:
+        return "cpu"
+    try:
+        acquire_vram_budget(
+            target_gb=target_gb,
+            hard_ceiling_gb=hard_ceiling_gb,
+            max_preloaded_gb=max_preloaded_gb,
+            max_attempts=1,
+            probe_fn=probe_fn,
+            apply_torch_cap=True,
+        )
+        return "cuda"
+    except RuntimeError:
+        if allow_cpu_fallback:
+            print("[vram_guard] GPU in use or over budget -> falling back to CPU", flush=True)
+            return "cpu"
+        raise
