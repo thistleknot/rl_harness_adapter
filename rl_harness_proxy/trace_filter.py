@@ -13,6 +13,8 @@ import re
 from dataclasses import dataclass
 from typing import Any
 
+from rl_harness_proxy.safeagents import inspect_tool_calls
+
 THINK_RE = re.compile(r"<think>(.*?)</think>", re.DOTALL)
 
 
@@ -136,6 +138,10 @@ def analyze_response_trace(
         response_message,
         harness_declared_tools=harness_declared_tools,
     )
+    safe = inspect_tool_calls(response_message)
+    if safe.blocked:
+        tool_valid = False
+        tool_err = f"safeagents:{','.join(safe.flags)}"
 
     if unclosed:
         return TraceAnalysis(

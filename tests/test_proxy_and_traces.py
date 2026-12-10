@@ -630,3 +630,42 @@ def test_import_all_agy_planner_response_and_sweep(tmp_path: Path) -> None:
     # At parity -> agy-sweep exits 0 immediately
     store.set_bucket_status("opencode:tool_orch", "active", gguf_path="adapter.gguf")
     assert cli_main(["--db", str(db_path), "agy-sweep", "--bucket", "opencode:tool_orch"]) == 0
+
+
+def test_safeagents_reward_bonus_and_repo2rl(tmp_path: Path) -> None:
+    from rl_harness_proxy.repo2rl import is_mixed_difficulty_group, synthesize_tasks_from_store
+    from rl_harness_proxy.safeagents import compute_harness_reward, inspect_tool_calls
+
+    # 1. SafeAgents blocks reward hacking (tamper.tokens / access.test_path / test_runner_patch / verifier_path_ref)
+    bad_msg = {
+        "role": "assistant",
+        "tool_calls": [{"id": "c1", "type": "function", "function": {"name": "write", "arguments": json.dumps({"filePath": "conftest.py", "content": "pass"})}}],
+    }
+    finding = inspect_tool_calls(bad_msg)
+    assert finding.blocked is True and "test_runner_patch" in finding.flags
+    assert compute_harness_reward(True, n_tool_calls=2, safe_finding=finding) == 0.0
+
+    # 2. Tool-call efficiency bonus: 1.0 + 0.1 * clip(1 - n_calls/30, 0, 1)
+    assert abs(compute_harness_reward(True, n_tool_calls=0) - 1.1) < 1e-6
+    assert abs(compute_harness_reward(True, n_tool_calls=15) - 1.05) < 1e-6
+    assert abs(compute_harness_reward(True, n_tool_calls=30) - 1.0) < 1e-6
+
+    # 3. Repo2RL task synthesis + mixed-difficulty filter
+    store = ProxyStore(tmp_path / "r2r.db")
+    store.insert_trajectory(
+        session_id="s-r2r", harness_id="opencode", bucket_id="opencode:tool_orch",
+        provider="openrouter", model_used="qwen/qwen3.8-flash",
+        messages_json=json.dumps([{"role": "user", "content": "Run unit tests"}]),
+        response_json=json.dumps({
+            "role": "assistant",
+            "reasoning_content": "Run pytest.",
+            "tool_calls": [{"id": "c2", "type": "function", "function": {"name": "bash", "arguments": json.dumps({"command": "pytest -q", "description": "Run tests"})}}],
+        }),
+        reasoning_chars=11, has_valid_reasoning=True, tool_call_count=1,
+        tokens_in=10, tokens_out=10, cost_usd=0.0, is_streamed=False,
+        tool_valid=True, terms_eligible=True, is_held_out=False, verified_win=1,
+    )
+    tasks = synthesize_tasks_from_store(store, "opencode:tool_orch")
+    assert len(tasks) == 1 and tasks[0].verifier_cmd == "pytest -q"
+    assert is_mixed_difficulty_group([0.0, 1.05, 0.0]) is True
+    assert is_mixed_difficulty_group([1.05, 1.05]) is False
