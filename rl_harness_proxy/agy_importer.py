@@ -193,7 +193,7 @@ def import_agy_transcript(
             tool_valid=analysis.tool_valid,
             terms_eligible=True,
             is_held_out=False,
-            verified_win=1 if mark_verified else None,
+            verified_win=turn["verified_win"] if "verified_win" in turn else (1 if mark_verified else None),
         )
         inserted += 1
     return inserted

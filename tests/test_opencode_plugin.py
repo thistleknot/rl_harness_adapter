@@ -86,9 +86,11 @@ def test_plugin_syntax_and_classify_battery() -> None:
         ["bash", {"command": "ls -la"}, "5 passed"],
         ["read", {"command": "pytest"}, "5 passed"],
         ["bash", {"command": "pytest"}, "collecting ..."],
+        ["read", {"filePath": "missing.py"}, "Error: ENOENT: no such file"],
+        ["edit", {}, {"isError": True, "output": "schema error: missing oldString"}],
     ]
     out = json.loads(_node("-e", CLASSIFY_JS, str(PLUGIN), json.dumps(cases)).stdout)
-    assert out == [1, 0, 0, 1, 0, None, None, None]
+    assert out == [1, 0, 0, 1, 0, None, None, None, 0, 0]
 
 
 def test_plugin_posts_outcome_to_live_proxy(tmp_path: Path) -> None:

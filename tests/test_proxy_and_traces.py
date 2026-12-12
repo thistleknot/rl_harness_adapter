@@ -732,3 +732,94 @@ def test_claude_codex_translators_repo2rl_runner_and_cpu_fallback(tmp_path: Path
     assert len(groups) == 1
     assert [r["policy_source"] for r in groups[0]] == ["on_policy", "on_policy", "off_policy"]
     assert groups[0][-1]["reward"] > 1.0
+
+
+def test_contrastive_negatives_and_translator_error_tagging(tmp_path: Path) -> None:
+    from rl_harness_proxy.cli import main as cli_main
+    from rl_harness_proxy.consolidator import build_kto_samples, sample_contrastive_batch
+    from rl_harness_proxy.log_translators import import_all_sessions
+
+    claude_dir = tmp_path / "claude_err" / "proj1"
+    claude_dir.mkdir(parents=True)
+    (claude_dir / "fail_sess.jsonl").write_text(
+        "\n".join([
+            json.dumps({"type": "user", "message": {"role": "user", "content": "Read bad.py"}}),
+            json.dumps({"type": "assistant", "message": {"role": "assistant", "content": [
+                {"type": "thinking", "thinking": "Try reading bad.py."},
+                {"type": "tool_use", "id": "c_err", "name": "Read", "input": {"file_path": "bad.py"}},
+            ]}}),
+            json.dumps({"type": "user", "message": {"role": "user", "content": [
+                {"type": "tool_result", "tool_use_id": "c_err", "is_error": True, "content": "File does not exist"},
+            ]}}),
+        ]) + "\n",
+        encoding="utf-8",
+    )
+
+    codex_dir = tmp_path / "codex_err" / "2026"
+    codex_dir.mkdir(parents=True)
+    (codex_dir / "rollout-err.jsonl").write_text(
+        "\n".join([
+            json.dumps({"type": "response_item", "payload": {"type": "message", "role": "user", "content": [{"type": "input_text", "text": "Run tests"}]}}),
+            json.dumps({"type": "response_item", "payload": {"type": "reasoning", "summary": [{"type": "summary_text", "text": "Run pytest."}]}}),
+            json.dumps({"type": "response_item", "payload": {"type": "function_call", "call_id": "cx_err", "name": "shell_command", "arguments": json.dumps({"command": "pytest"})}}),
+            json.dumps({"type": "response_item", "payload": {"type": "function_call_output", "call_id": "cx_err", "output": "Exit code 1\nFAILED tests/test_x.py"}}),
+        ]) + "\n",
+        encoding="utf-8",
+    )
+
+    db_path = tmp_path / "neg.db"
+    store = ProxyStore(db_path)
+    import_all_sessions(store, "claude", root_dir=tmp_path / "claude_err")
+    import_all_sessions(store, "codex", root_dir=tmp_path / "codex_err")
+
+    # Add a matching positive win in the same session to verify organic DPO pairing too
+    store.insert_trajectory(
+        session_id="claude:fail_sess", harness_id="opencode", bucket_id="opencode:tool_orch",
+        provider="openrouter", model_used="claude-translated",
+        messages_json=json.dumps([{"role": "user", "content": "Read bad.py"}]),
+        response_json=json.dumps({"role": "assistant", "reasoning_content": "Read good.py instead.", "tool_calls": [{"id": "c_ok", "type": "function", "function": {"name": "read", "arguments": "{\"filePath\":\"good.py\"}"}}]}),
+        reasoning_chars=20, has_valid_reasoning=True, tool_call_count=1,
+        tokens_in=10, tokens_out=10, cost_usd=0.0, is_streamed=False,
+        tool_valid=True, terms_eligible=True, is_held_out=False, verified_win=1,
+    )
+
+    pos, neg = sample_contrastive_batch(store, "opencode:tool_orch", min_new_rows=1)
+    assert len(pos) == 1
+    assert len(neg) == 2
+
+    kto_samples = build_kto_samples(pos, neg)
+    assert sum(1 for s in kto_samples if s["is_desirable"]) == 1
+    assert sum(1 for s in kto_samples if not s["is_desirable"]) == 2
+
+    assert cli_main(["--db", str(db_path), "agy-sweep", "--bucket", "opencode:tool_orch", "--min-new-rows", "1", "--dry-run"]) == 0
+
+
+def test_proxy_tags_empty_or_truncated_response_as_failure(tmp_path: Path) -> None:
+    from fastapi.testclient import TestClient
+    from unittest.mock import AsyncMock, patch
+    from rl_harness_proxy.proxy import ProxyConfig, create_app
+
+    db_path = tmp_path / "proxy_trunc.db"
+    store = ProxyStore(db_path)
+    app = create_app(ProxyConfig(db_path=str(db_path), held_out_rate=0.0), store)
+
+    class _FakeResp:
+        status_code = 200
+        def json(self) -> dict:
+            return {
+                "choices": [{"message": {"role": "assistant", "content": ""}, "finish_reason": "length"}],
+                "usage": {"prompt_tokens": 10, "completion_tokens": 5},
+            }
+
+    with patch("httpx.AsyncClient.post", new=AsyncMock(return_value=_FakeResp())):
+        client = TestClient(app)
+        resp = client.post(
+            "/v1/chat/completions",
+            headers={"x-session-id": "trunc-sess"},
+            json={"model": "qwen/qwen3.8-flash", "messages": [{"role": "user", "content": "hi"}]},
+        )
+        assert resp.status_code == 200
+
+    with store.connect() as con:
+        win = con.execute("SELECT verified_win FROM trajectories WHERE session_id='trunc-sess'").fetchone()[0]
+    assert win == 0

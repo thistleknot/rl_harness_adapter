@@ -36,8 +36,12 @@ const PASS_SIGNS = /\b\d+\s+passed\b|^OK\b|^Ran \d+ tests? in [\d.]+s\s*\n+\s*OK
  * @returns {1|0|null} 1 passed, 0 failed, null not a test run or unclear.
  */
 function classifyOutcome(tool, args, output) {
+  const text = typeof output === 'string' ? output : (output && (output.output || output.error)) || '';
+  const isToolError =
+    Boolean(output && typeof output === 'object' && output.isError) ||
+    /^(?:Error:|tool result error|schema error|ENOENT\b|EACCES\b|Permission denied)/im.test(text);
+  if (isToolError) return 0;
   if (tool !== 'bash') return null;
-  const text = typeof output === 'string' ? output : (output && output.output) || '';
   const command = (args && args.command) || '';
   const looksLikeTestRun = TEST_COMMAND.test(command) || (!command && /test session starts|^Ran \d+ tests?/m.test(text));
   if (!looksLikeTestRun) return null;

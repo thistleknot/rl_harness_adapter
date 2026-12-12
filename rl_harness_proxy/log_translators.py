@@ -6,8 +6,18 @@ so verified off-policy trajectories from either harness feed ProxyStore.
 from __future__ import annotations
 
 import json
+import re
 from pathlib import Path
 from typing import Any
+
+_ERROR_TEXT_RE = re.compile(
+    r"Traceback \(most recent call last\)|\bExit code [1-9]\d*\b|^ERROR\b|\bFAILED\b|\btool_use_error\b",
+    re.MULTILINE,
+)
+
+
+def _text_looks_like_error(text: str) -> bool:
+    return bool(text and _ERROR_TEXT_RE.search(text))
 
 from rl_harness_proxy.store import ProxyStore
 from rl_harness_proxy.trace_filter import analyze_response_trace
@@ -114,6 +124,13 @@ def extract_claude_trajectories(jsonl_path: str | Path) -> list[dict[str, Any]]:
                 joined = "\n".join(x for x in texts if x).strip()
                 if joined:
                     last_user = joined
+                if turns:
+                    for part in content:
+                        if isinstance(part, dict) and part.get("type") == "tool_result":
+                            res_text = part.get("content") if isinstance(part.get("content"), str) else json.dumps(part.get("content") or "")
+                            if part.get("is_error") or _text_looks_like_error(res_text):
+                                turns[-1]["verified_win"] = 0
+                                break
             continue
 
         if not last_user or not isinstance(content, list):
@@ -177,6 +194,10 @@ def extract_codex_trajectories(jsonl_path: str | Path) -> list[dict[str, Any]]:
             for s in pl.get("summary") or []:
                 if isinstance(s, dict) and s.get("text"):
                     pending_reasoning.append(str(s["text"]))
+        elif ptype == "function_call_output" and turns:
+            out_text = str(pl.get("output") or "")
+            if _text_looks_like_error(out_text):
+                turns[-1]["verified_win"] = 0
         elif ptype == "function_call" and last_user:
             tr = translate_codex_tool_call(str(pl.get("name") or ""), pl.get("arguments") or "{}")
             if tr is None:
@@ -205,6 +226,7 @@ def import_translated_turns(
     bucket_id: str,
     session_id: str,
     model_used: str,
+    mark_verified: bool = True,
 ) -> int:
     """Validate and insert translated turns into ProxyStore."""
     harness = store.get_harness("opencode")
@@ -214,6 +236,7 @@ def import_translated_turns(
         analysis = analyze_response_trace({}, turn["response"], harness_declared_tools=declared)
         if not analysis.tool_valid or not analysis.has_valid_reasoning:
             continue
+        verified_win = turn["verified_win"] if "verified_win" in turn else (1 if mark_verified else None)
         store.insert_trajectory(
             session_id=session_id,
             harness_id="opencode",
@@ -232,7 +255,7 @@ def import_translated_turns(
             tool_valid=analysis.tool_valid,
             terms_eligible=True,
             is_held_out=False,
-            verified_win=1,
+            verified_win=verified_win,
         )
         inserted += 1
     return inserted

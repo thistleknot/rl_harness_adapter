@@ -9,7 +9,12 @@ import sys
 from pathlib import Path
 
 from rl_harness_proxy.agy_importer import import_agy_transcript, import_all_agy_transcripts
-from rl_harness_proxy.consolidator import ConsolidationConfig, sample_training_batch
+from rl_harness_proxy.consolidator import (
+    ConsolidationConfig,
+    build_kto_samples,
+    sample_contrastive_batch,
+    sample_training_batch,
+)
 from rl_harness_proxy.log_translators import import_all_sessions
 from rl_harness_proxy.proxy import ProxyConfig, create_app
 from rl_harness_proxy.store import ProxyStore
@@ -110,7 +115,8 @@ def main(argv: list[str] | None = None) -> int:
         new_rows, replay_rows = sample_training_batch(
             store, args.bucket, min_new_rows=args.min_new_rows
         )
-        if not new_rows:
+        _, neg_rows = sample_contrastive_batch(store, args.bucket, min_new_rows=1)
+        if not new_rows and not neg_rows:
             print(json.dumps({"status": "waiting_for_data", **stats, "min_new_rows": args.min_new_rows}))
             return 0
         try:
@@ -124,28 +130,32 @@ def main(argv: list[str] | None = None) -> int:
             print(json.dumps({"status": "vram_busy", "error": str(exc), **stats}))
             return 0
         if args.dry_run:
+            from rl_harness_proxy.trainer import extract_organic_dpo_pairs
+            dpo_pairs = extract_organic_dpo_pairs(store, args.bucket)
             print(json.dumps({
                 "status": "ready_to_train",
                 "new_rows": len(new_rows),
                 "replay_rows": len(replay_rows),
+                "negative_rows": len(neg_rows),
+                "organic_dpo_pairs": len(dpo_pairs),
                 "vram_free_gb": None if snap is None else round(snap.free_gb, 2),
                 **stats,
             }))
             return 0
         # Live consolidation runs Contrastive/GRPO when invoked without --dry-run
-        from rl_harness_proxy.trainer import build_training_records, run_contrastive_training
+        from rl_harness_proxy.trainer import run_contrastive_training
         cfg = ConsolidationConfig(min_new_rows=args.min_new_rows)
-        records = build_training_records(new_rows + replay_rows)
+        samples = build_kto_samples(new_rows + replay_rows, neg_rows)
         out_dir = cfg.adapter_root / args.bucket.replace(":", "_") / "agy_kto_latest"
         run_contrastive_training(
             hf_repo=route.hf_repo if route else "Jackrong/Qwopus3.5-4B-v3-MTP",
-            samples=[{**r, "is_desirable": True} for r in records],
+            samples=samples,
             output_dir=out_dir,
             mode="kto",
             vram_target_gb=args.vram_target_gb,
             vram_ceiling_gb=args.vram_ceiling_gb,
         )
-        print(json.dumps({"status": "trained_kto", "output_dir": str(out_dir), "records": len(records), **stats}))
+        print(json.dumps({"status": "trained_kto", "output_dir": str(out_dir), "records": len(samples), **stats}))
         return 0
 
     if args.cmd == "install-task":

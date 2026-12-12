@@ -187,6 +187,10 @@ def create_app(config: ProxyConfig | None = None, store: ProxyStore | None = Non
             if not choices:
                 return JSONResponse(status_code=502, content={"error": "Upstream returned empty choices", "raw": data})
             choice_msg = choices[0].get("message") or {}
+            finish_reason = choices[0].get("finish_reason")
+            is_empty_or_truncated = (finish_reason == "length") or (
+                not (choice_msg.get("content") or "").strip() and not (choice_msg.get("tool_calls") or [])
+            )
             usage = data.get("usage") or {}
             analysis = analyze_response_trace(payload, choice_msg, harness_declared_tools=declared_tools)
             traj_id = db.insert_trajectory(
@@ -207,6 +211,7 @@ def create_app(config: ProxyConfig | None = None, store: ProxyStore | None = Non
                 tool_valid=analysis.tool_valid,
                 terms_eligible=terms_eligible,
                 is_held_out=is_held_out,
+                verified_win=0 if is_empty_or_truncated else None,
             )
             return JSONResponse(
                 content=data,
@@ -237,6 +242,18 @@ def create_app(config: ProxyConfig | None = None, store: ProxyStore | None = Non
 
             if parsed_chunks:
                 choice_msg, usage = assemble_sse_chunks(parsed_chunks)
+                finish_reason = next(
+                    (
+                        c.get("finish_reason")
+                        for chunk in reversed(parsed_chunks)
+                        for c in (chunk.get("choices") or [])
+                        if c.get("finish_reason")
+                    ),
+                    None,
+                )
+                is_empty_or_truncated = (finish_reason == "length") or (
+                    not (choice_msg.get("content") or "").strip() and not (choice_msg.get("tool_calls") or [])
+                )
                 analysis = analyze_response_trace(payload, choice_msg, harness_declared_tools=declared_tools)
                 db.insert_trajectory(
                     session_id=session_id,
@@ -256,6 +273,7 @@ def create_app(config: ProxyConfig | None = None, store: ProxyStore | None = Non
                     tool_valid=analysis.tool_valid,
                     terms_eligible=terms_eligible,
                     is_held_out=is_held_out,
+                    verified_win=0 if is_empty_or_truncated else None,
                 )
 
         return StreamingResponse(_stream_and_log(), media_type="text/event-stream")

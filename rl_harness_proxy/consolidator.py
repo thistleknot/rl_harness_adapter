@@ -81,6 +81,75 @@ def sample_training_batch(
     return new_rows, replay_rows
 
 
+def sample_contrastive_batch(
+    store: ProxyStore,
+    bucket_id: str,
+    *,
+    min_new_rows: int = 1,
+    limit: int = 64,
+) -> tuple[list[dict], list[dict]]:
+    """Sample verified_win=1 positives and verified_win=0 negatives for KTO/DPO."""
+    with store.connect() as con:
+        pos_rows = [
+            dict(r)
+            for r in con.execute(
+                """SELECT * FROM trajectories
+                   WHERE bucket_id = ?
+                     AND verified_win = 1
+                     AND tool_valid = 1
+                     AND terms_eligible = 1
+                     AND has_valid_reasoning = 1
+                     AND is_held_out = 0
+                     AND trained_on = 0
+                   ORDER BY id DESC LIMIT ?""",
+                (bucket_id, limit),
+            ).fetchall()
+        ]
+        neg_rows = [
+            dict(r)
+            for r in con.execute(
+                """SELECT * FROM trajectories
+                   WHERE bucket_id = ?
+                     AND verified_win = 0
+                     AND terms_eligible = 1
+                     AND has_valid_reasoning = 1
+                     AND is_held_out = 0
+                     AND trained_on = 0
+                   ORDER BY id ASC LIMIT ?""",
+                (bucket_id, limit),
+            ).fetchall()
+        ]
+    if len(pos_rows) < min_new_rows and not neg_rows:
+        return [], []
+    return pos_rows, neg_rows
+
+
+def build_kto_samples(
+    positives: list[dict],
+    negatives: list[dict],
+) -> list[dict[str, Any]]:
+    """Build KTO records from positives and first-failure-sliced negatives."""
+    from rl_harness_proxy.trace_filter import slice_rollout_at_first_failure
+    from rl_harness_proxy.trainer import build_training_records
+
+    samples: list[dict[str, Any]] = [
+        {**r, "is_desirable": True} for r in build_training_records(positives)
+    ]
+    by_session: dict[str, list[dict]] = {}
+    for row in negatives:
+        by_session.setdefault(str(row.get("session_id") or "default"), []).append(row)
+
+    for sess_rows in by_session.values():
+        sess_rows.sort(key=lambda r: int(r.get("id") or 0))
+        sliced = slice_rollout_at_first_failure(sess_rows, 0)
+        for item in sliced:
+            if float(item.get("loss_weight", 0.0)) <= 0.0:
+                continue
+            for rec in build_training_records([item]):
+                samples.append({**rec, "is_desirable": False})
+    return samples
+
+
 def atomic_write_manifest_pointer(bucket_dir: Path, candidate_dir: Path) -> Path:
     """Windows-safe atomic pointer update via temp file + Path.replace()."""
     bucket_dir.mkdir(parents=True, exist_ok=True)
