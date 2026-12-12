@@ -1,6 +1,6 @@
 # RL Harness Adapter
 
-A Windows-native OpenAI-compatible inference proxy and wake/sleep RL pipeline that adapts local 4B GGUF models (**Qwopus3.5-4B-v3-MTP** and **Kestrel-4B-Coder**) to your coding harnesses (`opencode`, `pi`, `hermes`, `~/.harness`).
+A Windows-native OpenAI-compatible inference proxy and wake/sleep RL pipeline that adapts local GGUF / HuggingFace models (e.g., **Qwopus3.5-4B-v3-MTP**, **Kestrel-4B-Coder**, or any model you pass in) to your coding harnesses (`opencode`, `pi`, `hermes`, `~/.harness`).
 
 ```mermaid
 flowchart LR
@@ -26,8 +26,8 @@ C:\Users\user\py310\Scripts\python.exe -m pytest -v
 
 **Option A — LiteLLM-hosted (or any OpenAI-compatible) Oracle + Local `llama-server` (supports LoRA):**
 ```powershell
-# 1. Start llama-server with your base GGUF (and optional --lora adapter.gguf)
-C:\Users\user\llama.cpp-bin\llama-server.exe -m path\to\Kestrel-4B-Coder-Q4_K_M.gguf --port 18089 -ngl 99 -c 8192 --jinja
+# 1. Start llama-server with your base GGUF (example uses Kestrel-4B-Coder; pass any GGUF + optional --lora adapter.gguf)
+C:\Users\user\llama.cpp-bin\llama-server.exe -m path\to\your-model.gguf --port 18089 -ngl 99 -c 8192 --jinja
 
 # 2. Start rl-proxy pointing local -> llama-server and oracle -> LiteLLM (or any OpenAI-compatible endpoint)
 $env:LITELLM_API_KEY = "sk-..."
@@ -76,7 +76,7 @@ C:\Users\user\py310\Scripts\python.exe scripts/run_hybrid_grpo_parity.py
 | **Auto-Rank & <=6 GB VRAM / CPU Fallback** | Selects minimum LoRA rank from dataset surprise in bits (`rank.md`), refuses GPU if `> 4 GB` VRAM is preloaded (`select_training_device` falls back to CPU), targets `<= 6 GB` (`14 GB` ceiling, `900s x 3` retry). | [vram_guard.py](rl_harness_proxy/vram_guard.py) |
 | **GGUF Export & Parity Gate** | Converts PEFT LoRA to `adapter.gguf` for `llama-server --lora` and promotes only on leak-free held-out parity. | [gguf_lora.py](rl_harness_proxy/gguf_lora.py), [evaluator.py](rl_harness_proxy/evaluator.py) |
 
-## Observed Parity Results (`Kestrel-4B-Coder-Q4_K_M.gguf`)
+## Example Parity Results (`Kestrel-4B-Coder-Q4_K_M.gguf`)
 
 | Method | Held-Out Slice | Before | After | Delta |
 |---|---|---|---|---|
