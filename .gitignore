@@ -5,6 +5,7 @@ __pycache__/
 .benchmarks/
 .tmp/
 .venv_unsloth/
+unsloth_compiled_cache/
 adapters/
 *.db
 !.specs/reqs/requirements.db
