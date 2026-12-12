@@ -50,6 +50,7 @@ def main(argv: list[str] | None = None) -> int:
     p_sweep.add_argument("--min-new-rows", type=int, default=32)
     p_sweep.add_argument("--vram-target-gb", type=float, default=6.0)
     p_sweep.add_argument("--vram-ceiling-gb", type=float, default=14.0)
+    p_sweep.add_argument("--backend", choices=["hf", "unsloth_gguf"], default="hf")
     p_sweep.add_argument("--dry-run", action="store_true", help="Import logs and check readiness without training")
 
     p_task = sub.add_parser("install-task", help="Register Windows Task Scheduler job for agy-sweep")
@@ -142,10 +143,24 @@ def main(argv: list[str] | None = None) -> int:
                 **stats,
             }))
             return 0
-        # Live consolidation runs Contrastive/GRPO when invoked without --dry-run
-        from rl_harness_proxy.trainer import run_contrastive_training
+        # Live consolidation runs Contrastive/GRPO (or Unsloth GGUF) when invoked without --dry-run
         cfg = ConsolidationConfig(min_new_rows=args.min_new_rows)
         samples = build_kto_samples(new_rows + replay_rows, neg_rows)
+        if args.backend == "unsloth_gguf":
+            from rl_harness_proxy.trainer import run_unsloth_gguf_training
+
+            out_dir = cfg.adapter_root / args.bucket.replace(":", "_") / "agy_unsloth_latest"
+            run_unsloth_gguf_training(
+                model_name=route.hf_repo if route else "Jackrong/Qwopus3.5-4B-v3-MTP",
+                samples=samples,
+                output_dir=out_dir,
+                vram_target_gb=args.vram_target_gb,
+                vram_ceiling_gb=args.vram_ceiling_gb,
+            )
+            print(json.dumps({"status": "trained_unsloth_gguf", "output_dir": str(out_dir), "records": len(samples), **stats}))
+            return 0
+
+        from rl_harness_proxy.trainer import run_contrastive_training
         out_dir = cfg.adapter_root / args.bucket.replace(":", "_") / "agy_kto_latest"
         run_contrastive_training(
             hf_repo=route.hf_repo if route else "Jackrong/Qwopus3.5-4B-v3-MTP",

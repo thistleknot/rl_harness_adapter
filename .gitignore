@@ -4,6 +4,7 @@ __pycache__/
 .pytest_cache/
 .benchmarks/
 .tmp/
+.venv_unsloth/
 adapters/
 *.db
 !.specs/reqs/requirements.db

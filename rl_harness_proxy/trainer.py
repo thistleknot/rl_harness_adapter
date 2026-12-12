@@ -639,3 +639,92 @@ def run_contrastive_training(
         torch.cuda.empty_cache()
     return out
 
+
+def find_unsloth_python(repo_root: str | Path | None = None) -> Path | None:
+    """Locate the Python 3.12 `.venv_unsloth` interpreter (or `RL_UNSLOTH_PYTHON`)."""
+    import os
+
+    env_py = os.environ.get("RL_UNSLOTH_PYTHON")
+    if env_py and Path(env_py).is_file():
+        return Path(env_py)
+    root = Path(repo_root) if repo_root else Path(__file__).resolve().parent.parent
+    for rel in (".venv_unsloth/Scripts/python.exe", ".venv_unsloth/bin/python"):
+        cand = root / rel
+        if cand.is_file():
+            return cand
+    return None
+
+
+def run_unsloth_gguf_training(
+    *,
+    model_name: str,
+    samples: list[dict[str, Any]],
+    output_dir: str | Path,
+    lora_r: int = 8,
+    max_seq_length: int = 1024,
+    max_steps: int = 20,
+    lr: float = 1e-4,
+    offload_layers: str = "auto",
+    save_gguf_lora: str | Path | None = None,
+    vram_target_gb: float = 6.0,
+    vram_ceiling_gb: float = 14.0,
+    allow_cpu_fallback: bool = True,
+    dry_run: bool = False,
+    unsloth_python: str | Path | None = None,
+) -> Path:
+    """Run Unsloth GGUF-native LoRA training in the isolated `.venv_unsloth` subprocess."""
+    import os
+    import subprocess
+    from rl_harness_proxy.vram_guard import select_training_device
+
+    py_exe = Path(unsloth_python) if unsloth_python else find_unsloth_python()
+    if py_exe is None or not py_exe.is_file():
+        raise FileNotFoundError("Unsloth Python 3.12 venv not found (.venv_unsloth)")
+
+    out = Path(output_dir)
+    out.mkdir(parents=True, exist_ok=True)
+    train_jsonl = out / "unsloth_train.jsonl"
+    train_jsonl.write_text(
+        "\n".join(json.dumps({"messages": s["messages"]}) for s in samples) + "\n",
+        encoding="utf-8",
+    )
+
+    device = select_training_device(
+        target_gb=vram_target_gb,
+        hard_ceiling_gb=vram_ceiling_gb,
+        allow_cpu_fallback=allow_cpu_fallback,
+    )
+    env = os.environ.copy()
+    if device == "cpu" or dry_run:
+        env["UNSLOTH_FORCE_CPU"] = "1"
+
+    worker = Path(__file__).resolve().with_name("unsloth_worker.py")
+    cmd = [
+        str(py_exe),
+        str(worker),
+        "--model-name",
+        model_name,
+        "--train-jsonl",
+        str(train_jsonl),
+        "--output-dir",
+        str(out),
+        "--lora-r",
+        str(lora_r),
+        "--max-seq-length",
+        str(max_seq_length),
+        "--max-steps",
+        str(max_steps),
+        "--lr",
+        str(lr),
+        "--offload-layers",
+        offload_layers,
+    ]
+    if save_gguf_lora is not None:
+        cmd.extend(["--save-gguf-lora", str(save_gguf_lora)])
+    if dry_run:
+        cmd.append("--dry-run")
+
+    subprocess.run(cmd, env=env, check=True)
+    return out
+
+

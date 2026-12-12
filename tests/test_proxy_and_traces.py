@@ -823,3 +823,20 @@ def test_proxy_tags_empty_or_truncated_response_as_failure(tmp_path: Path) -> No
     with store.connect() as con:
         win = con.execute("SELECT verified_win FROM trajectories WHERE session_id='trunc-sess'").fetchone()[0]
     assert win == 0
+
+
+def test_unsloth_gguf_venv_dry_run(tmp_path: Path) -> None:
+    from rl_harness_proxy.trainer import find_unsloth_python, run_unsloth_gguf_training
+
+    py_exe = find_unsloth_python()
+    assert py_exe is not None and py_exe.is_file()
+
+    out_dir = tmp_path / "unsloth_out"
+    res = run_unsloth_gguf_training(
+        model_name="Jackrong/Qwopus3.5-4B-v3-MTP",
+        samples=[{"messages": [{"role": "user", "content": "hi"}, {"role": "assistant", "content": "hello"}]}],
+        output_dir=out_dir,
+        dry_run=True,
+    )
+    assert res == out_dir
+    assert (out_dir / "unsloth_train.jsonl").is_file()
