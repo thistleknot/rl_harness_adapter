@@ -840,3 +840,52 @@ def test_unsloth_gguf_venv_dry_run(tmp_path: Path) -> None:
     )
     assert res == out_dir
     assert (out_dir / "unsloth_train.jsonl").is_file()
+
+
+def test_segment_backfill_same_prefix_dpo_and_no_negative_only_sweep(tmp_path: Path) -> None:
+    from rl_harness_proxy.cli import main as cli_main
+    from rl_harness_proxy.trainer import extract_organic_dpo_pairs
+
+    db_path = tmp_path / "approach_b.db"
+    store = ProxyStore(db_path)
+
+    # Volley 1: failed tool call (verified_win=0); Volley 2: clean edit (NULL); Volley 3: passing test (NULL -> 1)
+    id1 = store.insert_trajectory(
+        session_id="sess-seg", harness_id="opencode", bucket_id="opencode:coder",
+        provider="openrouter", model_used="qwen/qwen3.8-flash",
+        messages_json=json.dumps([{"role": "user", "content": "fix x"}]),
+        response_json=json.dumps({"role": "assistant", "reasoning_content": "bad read", "content": "err"}),
+        reasoning_chars=8, has_valid_reasoning=True, tool_call_count=1,
+        tokens_in=5, tokens_out=5, cost_usd=0.0, is_streamed=False,
+        tool_valid=True, terms_eligible=True, is_held_out=False, verified_win=0,
+    )
+    id2 = store.insert_trajectory(
+        session_id="sess-seg", harness_id="opencode", bucket_id="opencode:coder",
+        provider="openrouter", model_used="qwen/qwen3.8-flash",
+        messages_json=json.dumps([{"role": "user", "content": "fix x"}, {"role": "assistant", "content": "err"}]),
+        response_json=json.dumps({"role": "assistant", "reasoning_content": "edit file", "content": "ok"}),
+        reasoning_chars=9, has_valid_reasoning=True, tool_call_count=1,
+        tokens_in=5, tokens_out=5, cost_usd=0.0, is_streamed=False,
+        tool_valid=True, terms_eligible=True, is_held_out=False, verified_win=None,
+    )
+    id3 = store.insert_trajectory(
+        session_id="sess-seg", harness_id="opencode", bucket_id="opencode:coder",
+        provider="openrouter", model_used="qwen/qwen3.8-flash",
+        messages_json=json.dumps([{"role": "user", "content": "fix x"}, {"role": "assistant", "content": "ok"}]),
+        response_json=json.dumps({"role": "assistant", "reasoning_content": "run pytest", "content": "pass"}),
+        reasoning_chars=10, has_valid_reasoning=True, tool_call_count=1,
+        tokens_in=5, tokens_out=5, cost_usd=0.0, is_streamed=False,
+        tool_valid=True, terms_eligible=True, is_held_out=False, verified_win=None,
+    )
+
+    updated = store.record_outcome(verified_win=1, session_id="sess-seg")
+    assert updated == 2
+    with store.connect() as con:
+        wins = dict(con.execute("SELECT id, verified_win FROM trajectories WHERE session_id='sess-seg'").fetchall())
+    assert wins == {id1: 0, id2: 1, id3: 1}
+
+    # Cross-prefix turns must NOT form an organic DPO pair
+    assert extract_organic_dpo_pairs(store, "opencode:coder") == []
+
+    # Negative-only bucket (min_new_rows=5 > 2 positives) must wait rather than train negative-only KTO
+    assert cli_main(["--db", str(db_path), "agy-sweep", "--bucket", "opencode:coder", "--min-new-rows", "5"]) == 0

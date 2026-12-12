@@ -525,7 +525,12 @@ def extract_organic_dpo_pairs(store: Any, bucket_id: str) -> list[dict[str, Any]
         for r in sess_rows:
             if r["verified_win"] == 0:
                 last_loser = r
-            elif r["verified_win"] == 1 and r["tool_valid"] == 1 and last_loser is not None:
+            elif (
+                r["verified_win"] == 1
+                and r["tool_valid"] == 1
+                and last_loser is not None
+                and r["messages_json"] == last_loser["messages_json"]
+            ):
                 w_msgs = format_training_messages(r["messages_json"], r["response_json"])
                 l_msgs = format_training_messages(last_loser["messages_json"], last_loser["response_json"])
                 if w_msgs is not None and l_msgs is not None:
@@ -623,7 +628,7 @@ def run_contrastive_training(
                     continue
                 is_pos = bool(item.get("is_desirable", True))
                 loss, m = compute_kto_loss_from_logprobs(pair[0], pair[1], is_desirable=is_pos, kl_baseline=running_kl, beta=beta)
-                running_kl = 0.9 * running_kl + 0.1 * max(0.0, float((pair[0].detach() - pair[1].detach()).mean().item()))
+                running_kl = 0.9 * running_kl + 0.1 * max(0.0, float((pair[0].detach() - pair[1].detach()).sum().item()))
                 print(f"[kto] epoch={epoch} step={step} pos={is_pos} delta={m['delta']:.4f}", flush=True)
 
             loss.backward()

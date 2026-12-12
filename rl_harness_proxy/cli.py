@@ -117,7 +117,7 @@ def main(argv: list[str] | None = None) -> int:
             store, args.bucket, min_new_rows=args.min_new_rows
         )
         _, neg_rows = sample_contrastive_batch(store, args.bucket, min_new_rows=1)
-        if not new_rows and not neg_rows:
+        if not new_rows:
             print(json.dumps({"status": "waiting_for_data", **stats, "min_new_rows": args.min_new_rows}))
             return 0
         try:

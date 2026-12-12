@@ -323,13 +323,30 @@ class ProxyStore:
                 )
                 return cur.rowcount
             if session_id is not None:
+                latest = con.execute(
+                    "SELECT id FROM trajectories WHERE session_id = ? ORDER BY id DESC LIMIT 1",
+                    (session_id,),
+                ).fetchone()
+                if latest is None:
+                    return 0
+                latest_id = int(latest[0])
                 cur = con.execute(
-                    """UPDATE trajectories SET verified_win = ?
-                       WHERE id = (
-                           SELECT id FROM trajectories WHERE session_id = ?
-                           ORDER BY id DESC LIMIT 1
-                       )""",
-                    (verified_win, session_id),
+                    "UPDATE trajectories SET verified_win = ? WHERE id = ?",
+                    (verified_win, latest_id),
                 )
-                return cur.rowcount
+                updated = cur.rowcount
+                if verified_win == 1:
+                    prev_labeled = con.execute(
+                        "SELECT MAX(id) FROM trajectories WHERE session_id = ? AND id < ? AND verified_win IS NOT NULL",
+                        (session_id, latest_id),
+                    ).fetchone()
+                    floor_id = int(prev_labeled[0]) if prev_labeled and prev_labeled[0] is not None else 0
+                    cur2 = con.execute(
+                        """UPDATE trajectories SET verified_win = 1
+                           WHERE session_id = ? AND id > ? AND id < ?
+                             AND verified_win IS NULL AND tool_valid = 1""",
+                        (session_id, floor_id, latest_id),
+                    )
+                    updated += cur2.rowcount
+                return updated
         return 0
