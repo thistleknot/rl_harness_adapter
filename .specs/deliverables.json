@@ -5,7 +5,7 @@
       "id": "reqs-db",
       "kind": "requirements",
       "path": ".specs/reqs/requirements.db",
-      "sha256": "7e0ca88da24461cb58d71eef5386f3e7dbfff83cf1740883809baf82d65780fb",
+      "sha256": "fe47a38c3ba69813297af2277dd462cc37e0b09e92383e7cb5fde22317ed0c34",
       "upstream": []
     },
     {
@@ -150,7 +150,7 @@
       "id": "user-stories",
       "kind": "user_stories",
       "path": ".specs/reqs/user_stories.md",
-      "sha256": "1fafdaa13e1e0d5905b1c4a08ebcbcc32eaf48d4a4f53736ca1bb07bc978f9a7",
+      "sha256": "eaaa065f555409636d7693325980cf48b7e2916a7424e76aac51ec274ef3ef61",
       "upstream": [
         "reqs-db"
       ]
