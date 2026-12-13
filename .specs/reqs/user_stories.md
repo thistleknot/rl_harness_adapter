@@ -28,3 +28,5 @@
 | US-20 | Operator | parity defined as the share of held-out turns whose tool call parses and whose outcome matches the oracle's | "ready to promote" has one checkable meaning | REQ-20 | BUC-004 |
 | US-21 | Operator | oracle responses whose terms forbid training kept out of every batch | I never train on outputs I am not licensed to train on | REQ-21 | BUC-002, BUC-003 |
 | US-22 | Operator | hermes accepted as an optional harness under the same rules | I can add it later without a design change | REQ-22 | BUC-001 |
+| US-23 | Operator | sequential wake/sleep training where frontier GGUFs train only on high-surprise failures while 4B models distill frontier wins | I can adapt both frontier and 4B models on one 16 GB GPU without offloading 40k steps | REQ-23 | BUC-003, BUC-004 |
+| US-24 | Operator | Dr. GRPO length-unbiased advantages that reward succinct passing reasoning traces | smaller models do not ramble in `<think>` blocks to game per-token loss dilution | REQ-24 | BUC-003 |
