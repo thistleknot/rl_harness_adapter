@@ -145,19 +145,32 @@ def main(argv: list[str] | None = None) -> int:
             return 0
         # Live consolidation runs Contrastive/GRPO (or Unsloth GGUF) when invoked without --dry-run
         cfg = ConsolidationConfig(min_new_rows=args.min_new_rows)
-        samples = build_kto_samples(new_rows + replay_rows, neg_rows)
+        harness_id = args.bucket.split(":")[0]
+        harness = store.get_harness(harness_id)
+        declared = json.loads(harness["declared_tools_json"]) if harness else []
+        tools = [
+            {"type": "function", "function": {"name": t, "parameters": {"type": "object", "properties": {}}}}
+            for t in declared
+        ] or None
+        samples = build_kto_samples(new_rows + replay_rows, neg_rows, tools=tools)
         if args.backend == "unsloth_gguf":
             from rl_harness_proxy.trainer import run_unsloth_gguf_training
 
+            pos_samples = [s for s in samples if s.get("is_desirable", True)]
+            if not pos_samples:
+                print(json.dumps({"status": "waiting_for_positives", **stats}))
+                return 0
             out_dir = cfg.adapter_root / args.bucket.replace(":", "_") / "agy_unsloth_latest"
             run_unsloth_gguf_training(
                 model_name=route.hf_repo if route else "Jackrong/Qwopus3.5-4B-v3-MTP",
-                samples=samples,
+                samples=pos_samples,
                 output_dir=out_dir,
                 vram_target_gb=args.vram_target_gb,
                 vram_ceiling_gb=args.vram_ceiling_gb,
             )
-            print(json.dumps({"status": "trained_unsloth_gguf", "output_dir": str(out_dir), "records": len(samples), **stats}))
+            with store.connect() as con:
+                con.executemany("UPDATE trajectories SET trained_on=1 WHERE id=?", [(r["id"],) for r in new_rows])
+            print(json.dumps({"status": "trained_unsloth_gguf", "output_dir": str(out_dir), "records": len(pos_samples), **stats}))
             return 0
 
         from rl_harness_proxy.trainer import run_contrastive_training
@@ -170,6 +183,9 @@ def main(argv: list[str] | None = None) -> int:
             vram_target_gb=args.vram_target_gb,
             vram_ceiling_gb=args.vram_ceiling_gb,
         )
+        consumed_ids = [(r["id"],) for r in (new_rows + neg_rows)]
+        with store.connect() as con:
+            con.executemany("UPDATE trajectories SET trained_on=1 WHERE id=?", consumed_ids)
         print(json.dumps({"status": "trained_kto", "output_dir": str(out_dir), "records": len(samples), **stats}))
         return 0
 

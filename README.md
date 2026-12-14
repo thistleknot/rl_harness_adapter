@@ -76,6 +76,34 @@ C:\Users\user\py310\Scripts\python.exe scripts/run_hybrid_grpo_parity.py
 | **Auto-Rank & <=6 GB VRAM / CPU Fallback** | Selects minimum LoRA rank from dataset surprise in bits (`rank.md`), refuses GPU if `> 4 GB` VRAM is preloaded (`select_training_device` falls back to CPU), targets `<= 6 GB` (`14 GB` ceiling, `900s x 3` retry). | [vram_guard.py](rl_harness_proxy/vram_guard.py) |
 | **GGUF Export & Parity Gate** | Converts PEFT LoRA to `adapter.gguf` for `llama-server --lora` and promotes only on leak-free held-out parity. | [gguf_lora.py](rl_harness_proxy/gguf_lora.py), [evaluator.py](rl_harness_proxy/evaluator.py) |
 
+## Improving adapters and harnesses from evidence
+
+Use verified trajectory evidence to identify a specific failure, then choose one
+candidate change: adapter training, a harness instruction or skill, or the
+improvement procedure itself. Keep the base model, harness revision, bucket,
+verifier and evaluation inputs fixed when comparing candidates; test combined
+changes separately. Record the trace and outcome source, proposed mechanism,
+expected benefit and regression, falsifier, and rollback before running.
+
+Check the verifier with known passes, failures, and indeterminate cases before
+using its outcomes as training or evaluation evidence. Reserve independent
+evaluation items from training and candidate selection; freeze the candidate
+and evaluator before the final check. Compare the incumbent and candidate on
+matched inputs and budgets, and report correctness, tool validity, cost and
+latency by bucket alongside sample size and uncertainty. Preserve rejected
+candidates and their evidence to avoid repeating failed changes. Treat a
+retrieved skill's activation and its observed effect as separate checks.
+
+The current parity function measures agreement with the oracle outcome and
+tool validity; matching a failed oracle outcome also counts as agreement. It
+does not by itself establish task success, independent verifier calibration,
+statistical significance, or generalization. The consolidation path uses its
+configured threshold and regression margin for automatic routing; the above
+evidence practices are operator procedures, not additional automated gates.
+See `.specs/validation/validation.md` for the recorded scope of prior checks.
+The shared harness RSI runner and its separate acceptance gate are documented
+in `~/.harness/docs/playbooks/memory-and-harness-integration.md`.
+
 ## Example Parity Results (`Kestrel-4B-Coder-Q4_K_M.gguf`)
 
 | Method | Held-Out Slice | Before | After | Delta |

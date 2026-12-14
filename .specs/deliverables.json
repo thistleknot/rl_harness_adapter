@@ -125,7 +125,7 @@
       "id": "suc-006",
       "kind": "system_use_cases",
       "path": ".specs/use_cases/system_use_cases/SUC-006-atomic-promote-or-rollback.md",
-      "sha256": "72f1bc1b78d350b44e63501581d5bbf42a5655edf7f1e2ab86175b642bff8836",
+      "sha256": "2b685b5838a8267813a43bb9e857e14b5b5508e7e3841025ae90fd342c2f8a28",
       "upstream": [
         "entity-model",
         "buc-004"

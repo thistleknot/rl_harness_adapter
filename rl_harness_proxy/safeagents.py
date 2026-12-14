@@ -60,11 +60,16 @@ def compute_harness_reward(
     n_tool_calls: int,
     *,
     safe_finding: SafeAgentsFinding | None = None,
+    think_chars: int | None = None,
+    max_think_chars: int = 2000,
 ) -> float:
-    """HF Harness Adapters reward: 0.0 on fail/blocked, 1.0 + 0.1*clip(1 - n_calls/30, 0, 1) on pass."""
+    """HF Harness Adapters reward + pass-gated <think> conciseness bonus (REQ-24)."""
     if safe_finding is not None and safe_finding.blocked:
         return 0.0
     if not passed:
         return 0.0
     bonus = 0.1 * max(0.0, min(1.0, 1.0 - (max(0, n_tool_calls) / 30.0)))
-    return 1.0 + bonus
+    think_bonus = 0.0
+    if think_chars is not None:
+        think_bonus = 0.05 * max(0.0, min(1.0, 1.0 - (max(0, think_chars) / float(max(1, max_think_chars)))))
+    return 1.0 + bonus + think_bonus

@@ -213,6 +213,8 @@ class ProxyStore:
                 ("opencode:oracle_debug", "oracle_debug", "opencode", "qwopus35-4b-v3-mtp", "qwen/qwen3.8-flash", "oracle_only"),
                 ("harness:tool_orch", "tool_orch", "harness", "qwopus35-4b-v3-mtp", "qwen/qwen3.8-flash", "shadow"),
                 ("pi:tool_orch", "tool_orch", "pi", "qwopus35-4b-v3-mtp", "qwen/qwen3.8-flash", "shadow"),
+                ("pi:coder", "coder", "pi", "kestrel-4b-coder", "qwen/qwen3.8-flash", "shadow"),
+                ("pi:oracle_debug", "oracle_debug", "pi", "qwopus35-4b-v3-mtp", "qwen/qwen3.8-flash", "oracle_only"),
                 ("hermes:tool_orch", "tool_orch", "hermes", "qwopus35-4b-v3-mtp", "qwen/qwen3.8-flash", "shadow"),
                 ("hermes:coder", "coder", "hermes", "kestrel-4b-coder", "qwen/qwen3.8-flash", "shadow"),
                 ("hermes:oracle_debug", "oracle_debug", "hermes", "qwopus35-4b-v3-mtp", "qwen/qwen3.8-flash", "oracle_only"),
@@ -313,19 +315,24 @@ class ProxyStore:
         verified_win: int | None,
         trajectory_id: int | None = None,
         session_id: str | None = None,
+        harness_id: str | None = None,
     ) -> int:
         """Update verified_win on a specific trajectory or the latest trajectory in a session."""
         with self.connect() as con:
             if trajectory_id is not None:
+                h_clause = " AND harness_id = ?" if harness_id else ""
+                params: tuple[Any, ...] = (verified_win, trajectory_id, harness_id) if harness_id else (verified_win, trajectory_id)
                 cur = con.execute(
-                    "UPDATE trajectories SET verified_win = ? WHERE id = ?",
-                    (verified_win, trajectory_id),
+                    f"UPDATE trajectories SET verified_win = ? WHERE id = ?{h_clause}",
+                    params,
                 )
                 return cur.rowcount
             if session_id is not None:
+                h_clause = " AND harness_id = ?" if harness_id else ""
+                params_tail: tuple[Any, ...] = (session_id, harness_id) if harness_id else (session_id,)
                 latest = con.execute(
-                    "SELECT id FROM trajectories WHERE session_id = ? ORDER BY id DESC LIMIT 1",
-                    (session_id,),
+                    f"SELECT id FROM trajectories WHERE session_id = ?{h_clause} ORDER BY id DESC LIMIT 1",
+                    params_tail,
                 ).fetchone()
                 if latest is None:
                     return 0
@@ -337,15 +344,15 @@ class ProxyStore:
                 updated = cur.rowcount
                 if verified_win == 1:
                     prev_labeled = con.execute(
-                        "SELECT MAX(id) FROM trajectories WHERE session_id = ? AND id < ? AND verified_win IS NOT NULL",
-                        (session_id, latest_id),
+                        f"SELECT MAX(id) FROM trajectories WHERE session_id = ?{h_clause} AND id < ? AND verified_win IS NOT NULL",
+                        (*params_tail, latest_id),
                     ).fetchone()
                     floor_id = int(prev_labeled[0]) if prev_labeled and prev_labeled[0] is not None else 0
                     cur2 = con.execute(
-                        """UPDATE trajectories SET verified_win = 1
-                           WHERE session_id = ? AND id > ? AND id < ?
+                        f"""UPDATE trajectories SET verified_win = 1
+                           WHERE session_id = ?{h_clause} AND id > ? AND id < ?
                              AND verified_win IS NULL AND tool_valid = 1""",
-                        (session_id, floor_id, latest_id),
+                        (*params_tail, floor_id, latest_id),
                     )
                     updated += cur2.rowcount
                 return updated

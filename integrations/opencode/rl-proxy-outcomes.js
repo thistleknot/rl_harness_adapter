@@ -25,7 +25,7 @@
 
 const TEST_COMMAND = /\b(pytest|py\.test|unittest|npm\s+(run\s+)?test|npm\s+t)\b/i;
 const FAIL_SIGNS = /\b\d+\s+(failed|errors?)\b|\bFAILED\b|\bFAIL\b|npm ERR!|Traceback \(most recent call last\)|^ERROR\b/m;
-const PASS_SIGNS = /\b\d+\s+passed\b|^OK\b|^Ran \d+ tests? in [\d.]+s\s*\n+\s*OK\b/m;
+const PASS_SIGNS = /\b[1-9]\d*\s+passed\b|^Ran\s+[1-9]\d*\s+tests? in [\d.]+s\s*\n+\s*OK\b/m;
 
 /**
  * Classify a finished tool call as a test pass, test failure, or neither.

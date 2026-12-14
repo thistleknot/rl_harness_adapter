@@ -20,4 +20,5 @@
 2. In the `finally` block, `InferenceController.start()` restarts the local GGUF inference server loading the current active adapters.
 
 ## Alternative & Error Flows
+- **E2 (Invalid parity result):** If the evaluator returns a non-numeric, non-finite, or out-of-range score, fail the run before updating the adapter pointer, bucket, or training flags; restart inference (REQ-11, REQ-14).
 - **E1 (Atomic swap or DB commit failure):** Roll back DB transaction, keep previous adapter pointers intact, mark `ConsolidationRun.status = 'failed'`, and restart inference server (REQ-14).

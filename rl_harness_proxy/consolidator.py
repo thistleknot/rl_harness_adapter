@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import math
 import shutil
 import time
 from dataclasses import dataclass
@@ -127,13 +128,15 @@ def sample_contrastive_batch(
 def build_kto_samples(
     positives: list[dict],
     negatives: list[dict],
+    *,
+    tools: list[dict[str, Any]] | None = None,
 ) -> list[dict[str, Any]]:
     """Build KTO records from positives and first-failure-sliced negatives."""
     from rl_harness_proxy.trace_filter import slice_rollout_at_first_failure
     from rl_harness_proxy.trainer import build_training_records
 
     samples: list[dict[str, Any]] = [
-        {**r, "is_desirable": True} for r in build_training_records(positives)
+        {**r, "is_desirable": True} for r in build_training_records(positives, tools=tools)
     ]
     by_session: dict[str, list[dict]] = {}
     for row in negatives:
@@ -145,7 +148,7 @@ def build_kto_samples(
         for item in sliced:
             if float(item.get("loss_weight", 0.0)) <= 0.0:
                 continue
-            for rec in build_training_records([item]):
+            for rec in build_training_records([item], tools=tools):
                 samples.append({**rec, "is_desirable": False})
     return samples
 
@@ -225,6 +228,9 @@ def consolidate_once(
                 peft_out = train_fn(b["hf_repo"], batch_file, cand_dir, b["current_peft_path"], cfg.kl_beta)
                 gguf_out = convert_gguf_fn(peft_out, b["hf_repo"], cand_dir / "adapter.gguf")
                 score = eval_parity_fn(bucket_id, gguf_out)
+
+                if isinstance(score, bool) or not isinstance(score, (int, float)) or not math.isfinite(score) or not 0.0 <= score <= 1.0:
+                    raise ValueError(f"Invalid parity score: {score!r}")
 
                 if score < float(b["parity_score"]) - float(b["regression_margin"]):
                     shutil.rmtree(cand_dir, ignore_errors=True)

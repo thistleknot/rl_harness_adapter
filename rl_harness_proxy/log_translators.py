@@ -11,13 +11,36 @@ from pathlib import Path
 from typing import Any
 
 _ERROR_TEXT_RE = re.compile(
-    r"Traceback \(most recent call last\)|\bExit code [1-9]\d*\b|^ERROR\b|\bFAILED\b|\btool_use_error\b",
+    r"Traceback \(most recent call last\)|\bExit code [1-9]\d*\b|^ERROR\b|\bFAILED\b|\btool_use_error\b|\b[1-9]\d*\s+(?:failed|errors?)\b",
     re.MULTILINE,
 )
+_PASS_TEXT_RE = re.compile(
+    r"\b[1-9]\d*\s+passed\b|^Ran\s+[1-9]\d*\s+tests?\s+in\s+[\d.]+s\s*\n+\s*OK\b",
+    re.MULTILINE,
+)
+_TEST_CMD_RE = re.compile(r"\b(pytest|unittest|npm\s+test|vitest|jest|cargo\s+test|go\s+test)\b", re.IGNORECASE)
+
+
+def _safe_int(val: Any) -> int | None:
+    if val is None or isinstance(val, bool):
+        return None
+    try:
+        return int(val)
+    except (TypeError, ValueError):
+        return None
+
+
+def _is_test_tool_call(oc_name: str, oc_args: dict[str, Any]) -> bool:
+    return oc_name == "bash" and bool(_TEST_CMD_RE.search(str(oc_args.get("command") or "")))
 
 
 def _text_looks_like_error(text: str) -> bool:
     return bool(text and _ERROR_TEXT_RE.search(text))
+
+
+def _text_looks_like_pass(text: str) -> bool:
+    return bool(text and _PASS_TEXT_RE.search(text) and not _ERROR_TEXT_RE.search(text))
+
 
 from rl_harness_proxy.store import ProxyStore
 from rl_harness_proxy.trace_filter import analyze_response_trace
@@ -26,7 +49,6 @@ CLAUDE_TO_OPENCODE = {
     "Read": "read",
     "Write": "write",
     "Edit": "edit",
-    "MultiEdit": "edit",
     "Bash": "bash",
     "Grep": "grep",
     "Glob": "glob",
@@ -35,7 +57,6 @@ CLAUDE_TO_OPENCODE = {
 CODEX_TO_OPENCODE = {
     "read_file": "read",
     "write_file": "write",
-    "apply_patch": "edit",
     "shell_command": "bash",
     "exec_command": "bash",
     "shell": "bash",
@@ -45,25 +66,56 @@ CODEX_TO_OPENCODE = {
 
 
 def translate_claude_tool_call(name: str, inp: dict[str, Any]) -> tuple[str, dict[str, Any]] | None:
+    if not isinstance(inp, dict):
+        return None
     mapped = CLAUDE_TO_OPENCODE.get(name)
     if mapped is None:
         return None
     if mapped == "read":
-        return "read", {"filePath": str(inp.get("file_path") or inp.get("path") or "")}
+        fp = str(inp.get("file_path") or inp.get("path") or "").strip()
+        if not fp:
+            return None
+        out: dict[str, Any] = {"filePath": fp}
+        off = _safe_int(inp.get("offset"))
+        lim = _safe_int(inp.get("limit"))
+        if off is not None:
+            out["offset"] = off
+        if lim is not None:
+            out["limit"] = lim
+        return "read", out
     if mapped == "write":
-        return "write", {"filePath": str(inp.get("file_path") or ""), "content": str(inp.get("content") or "")}
+        fp = str(inp.get("file_path") or "").strip()
+        if not fp or "content" not in inp:
+            return None
+        return "write", {"filePath": fp, "content": str(inp.get("content") or "")}
     if mapped == "edit":
-        return "edit", {
-            "filePath": str(inp.get("file_path") or ""),
-            "oldString": str(inp.get("old_string") or ""),
-            "newString": str(inp.get("new_string") or ""),
-        }
+        fp = str(inp.get("file_path") or "").strip()
+        old = str(inp.get("old_string") or "")
+        new = str(inp.get("new_string") or "")
+        if not fp or not old:
+            return None
+        return "edit", {"filePath": fp, "oldString": old, "newString": new}
     if mapped == "bash":
-        return "bash", {"command": str(inp.get("command") or ""), "description": str(inp.get("description") or "Run shell command")}
+        cmd = str(inp.get("command") or "").strip()
+        if not cmd:
+            return None
+        return "bash", {"command": cmd, "description": str(inp.get("description") or "Run shell command")}
     if mapped == "grep":
-        return "grep", {"pattern": str(inp.get("pattern") or "")}
+        pat = str(inp.get("pattern") or "").strip()
+        if not pat:
+            return None
+        out = {"pattern": pat}
+        if inp.get("path"):
+            out["path"] = str(inp["path"])
+        return "grep", out
     if mapped == "glob":
-        return "glob", {"pattern": str(inp.get("pattern") or "**/*")}
+        pat = str(inp.get("pattern") or "").strip()
+        if not pat:
+            return None
+        out = {"pattern": pat}
+        if inp.get("path"):
+            out["path"] = str(inp["path"])
+        return "glob", out
     return None
 
 
@@ -75,25 +127,37 @@ def translate_codex_tool_call(name: str, raw_args: str | dict[str, Any]) -> tupl
         try:
             args = json.loads(raw_args) if raw_args.strip() else {}
         except json.JSONDecodeError:
-            args = {"raw": raw_args}
+            return None
     else:
         args = raw_args or {}
+    if not isinstance(args, dict):
+        return None
 
     if mapped == "bash":
-        cmd = args.get("command") or args.get("cmd") or args.get("raw") or ""
+        cmd = args.get("command") or args.get("cmd") or ""
         if isinstance(cmd, list):
             cmd = " ".join(str(x) for x in cmd)
-        return "bash", {"command": str(cmd), "description": "Codex shell command"}
+        cmd = str(cmd).strip()
+        if not cmd:
+            return None
+        out: dict[str, Any] = {"command": cmd, "description": "Codex shell command"}
+        if args.get("workdir"):
+            out["workdir"] = str(args["workdir"])
+        return "bash", out
     if mapped == "read":
-        return "read", {"filePath": str(args.get("file_path") or args.get("path") or "")}
+        fp = str(args.get("file_path") or args.get("path") or "").strip()
+        return ("read", {"filePath": fp}) if fp else None
     if mapped == "write":
-        return "write", {"filePath": str(args.get("file_path") or args.get("path") or ""), "content": str(args.get("content") or "")}
-    if mapped == "edit":
-        return "edit", {"filePath": str(args.get("file_path") or "patch"), "oldString": "", "newString": str(args.get("patch") or args.get("raw") or "")}
+        fp = str(args.get("file_path") or args.get("path") or "").strip()
+        if not fp or "content" not in args:
+            return None
+        return "write", {"filePath": fp, "content": str(args.get("content") or "")}
     if mapped == "grep":
-        return "grep", {"pattern": str(args.get("pattern") or args.get("query") or "")}
+        pat = str(args.get("pattern") or args.get("query") or "").strip()
+        return ("grep", {"pattern": pat}) if pat else None
     if mapped == "glob":
-        return "glob", {"pattern": str(args.get("pattern") or "**/*")}
+        pat = str(args.get("pattern") or "").strip()
+        return ("glob", {"pattern": pat}) if pat else None
     return None
 
 
@@ -104,6 +168,7 @@ def extract_claude_trajectories(jsonl_path: str | Path) -> list[dict[str, Any]]:
         raise FileNotFoundError(f"Claude transcript not found: {path}")
 
     turns: list[dict[str, Any]] = []
+    pending_by_id: dict[str, tuple[int, bool]] = {}
     last_user = ""
     for line in path.read_text(encoding="utf-8", errors="replace").splitlines():
         if not line.strip():
@@ -120,22 +185,30 @@ def extract_claude_trajectories(jsonl_path: str | Path) -> list[dict[str, Any]]:
             if isinstance(content, str) and content.strip():
                 last_user = content.strip()
             elif isinstance(content, list):
-                texts = [c.get("text", "") for c in content if isinstance(c, dict) and c.get("type") == "text"]
-                joined = "\n".join(x for x in texts if x).strip()
-                if joined:
-                    last_user = joined
-                if turns:
-                    for part in content:
-                        if isinstance(part, dict) and part.get("type") == "tool_result":
-                            res_text = part.get("content") if isinstance(part.get("content"), str) else json.dumps(part.get("content") or "")
-                            if part.get("is_error") or _text_looks_like_error(res_text):
-                                turns[-1]["verified_win"] = 0
-                                break
+                has_tool_result = any(isinstance(c, dict) and c.get("type") == "tool_result" for c in content)
+                if not has_tool_result:
+                    texts = [c.get("text", "") for c in content if isinstance(c, dict) and c.get("type") == "text"]
+                    joined = "\n".join(x for x in texts if x).strip()
+                    if joined:
+                        last_user = joined
+                for part in content:
+                    if not isinstance(part, dict) or part.get("type") != "tool_result":
+                        continue
+                    tuid = str(part.get("tool_use_id") or "")
+                    if tuid not in pending_by_id:
+                        continue
+                    t_idx, is_test = pending_by_id[tuid]
+                    res_text = part.get("content") if isinstance(part.get("content"), str) else json.dumps(part.get("content") or "")
+                    if part.get("is_error") or _text_looks_like_error(res_text):
+                        turns[t_idx]["verified_win"] = 0
+                    elif is_test and _text_looks_like_pass(res_text) and turns[t_idx].get("verified_win") != 0:
+                        turns[t_idx]["verified_win"] = 1
             continue
 
         if not last_user or not isinstance(content, list):
             continue
-        thinking, texts, tool_calls = [], [], []
+        thinking, texts, tool_calls, call_ids = [], [], [], []
+        unmapped_tool = False
         for idx, part in enumerate(content):
             if not isinstance(part, dict):
                 continue
@@ -146,14 +219,18 @@ def extract_claude_trajectories(jsonl_path: str | Path) -> list[dict[str, Any]]:
                 texts.append(str(part.get("text") or ""))
             elif pt == "tool_use":
                 tr = translate_claude_tool_call(str(part.get("name") or ""), part.get("input") or {})
-                if tr is not None:
-                    oc_name, oc_args = tr
-                    tool_calls.append({
-                        "id": part.get("id") or f"claude_{idx}",
-                        "type": "function",
-                        "function": {"name": oc_name, "arguments": json.dumps(oc_args)},
-                    })
-        if not tool_calls and not texts:
+                if tr is None:
+                    unmapped_tool = True
+                    break
+                oc_name, oc_args = tr
+                cid = str(part.get("id") or f"claude_{idx}")
+                call_ids.append((cid, _is_test_tool_call(oc_name, oc_args)))
+                tool_calls.append({
+                    "id": cid,
+                    "type": "function",
+                    "function": {"name": oc_name, "arguments": json.dumps(oc_args)},
+                })
+        if unmapped_tool or (not tool_calls and not texts):
             continue
         resp: dict[str, Any] = {"role": "assistant", "content": "\n".join(texts).strip()}
         if thinking:
@@ -161,6 +238,8 @@ def extract_claude_trajectories(jsonl_path: str | Path) -> list[dict[str, Any]]:
         if tool_calls:
             resp["tool_calls"] = tool_calls
         turns.append({"messages": [{"role": "user", "content": last_user}], "response": resp})
+        for cid, is_test in call_ids:
+            pending_by_id[cid] = (len(turns) - 1, is_test)
     return turns
 
 
@@ -171,6 +250,7 @@ def extract_codex_trajectories(jsonl_path: str | Path) -> list[dict[str, Any]]:
         raise FileNotFoundError(f"Codex transcript not found: {path}")
 
     turns: list[dict[str, Any]] = []
+    pending_by_id: dict[str, tuple[int, bool]] = {}
     last_user = ""
     pending_reasoning: list[str] = []
     for line in path.read_text(encoding="utf-8", errors="replace").splitlines():
@@ -195,19 +275,27 @@ def extract_codex_trajectories(jsonl_path: str | Path) -> list[dict[str, Any]]:
                 if isinstance(s, dict) and s.get("text"):
                     pending_reasoning.append(str(s["text"]))
         elif ptype == "function_call_output" and turns:
+            cid = str(pl.get("call_id") or "")
+            if cid not in pending_by_id:
+                continue
+            t_idx, is_test = pending_by_id[cid]
             out_text = str(pl.get("output") or "")
             if _text_looks_like_error(out_text):
-                turns[-1]["verified_win"] = 0
+                turns[t_idx]["verified_win"] = 0
+            elif is_test and _text_looks_like_pass(out_text) and turns[t_idx].get("verified_win") != 0:
+                turns[t_idx]["verified_win"] = 1
         elif ptype == "function_call" and last_user:
             tr = translate_codex_tool_call(str(pl.get("name") or ""), pl.get("arguments") or "{}")
             if tr is None:
+                pending_reasoning.clear()
                 continue
             oc_name, oc_args = tr
+            cid = str(pl.get("call_id") or "codex_call")
             resp: dict[str, Any] = {
                 "role": "assistant",
                 "content": "",
                 "tool_calls": [{
-                    "id": pl.get("call_id") or "codex_call",
+                    "id": cid,
                     "type": "function",
                     "function": {"name": oc_name, "arguments": json.dumps(oc_args)},
                 }],
@@ -216,6 +304,7 @@ def extract_codex_trajectories(jsonl_path: str | Path) -> list[dict[str, Any]]:
                 resp["reasoning_content"] = "\n".join(pending_reasoning).strip()
                 pending_reasoning.clear()
             turns.append({"messages": [{"role": "user", "content": last_user}], "response": resp})
+            pending_by_id[cid] = (len(turns) - 1, _is_test_tool_call(oc_name, oc_args))
     return turns
 
 
@@ -226,7 +315,7 @@ def import_translated_turns(
     bucket_id: str,
     session_id: str,
     model_used: str,
-    mark_verified: bool = True,
+    mark_verified: bool = False,
 ) -> int:
     """Validate and insert translated turns into ProxyStore."""
     harness = store.get_harness("opencode")
@@ -288,9 +377,20 @@ def import_all_sessions(
     for jf in sorted(root.glob(pattern)):
         scanned += 1
         sid = f"{prefix}{jf.stem}"
+        extracted = extractor(jf)
         if sid in seen:
+            with store.connect() as con:
+                existing = con.execute(
+                    "SELECT id, response_json, verified_win FROM trajectories WHERE session_id = ? ORDER BY id",
+                    (sid,),
+                ).fetchall()
+                by_resp = {row[1]: (row[0], row[2]) for row in existing}
+                for turn in extracted:
+                    rj = json.dumps(turn["response"])
+                    if rj in by_resp and by_resp[rj][1] is None and "verified_win" in turn:
+                        con.execute("UPDATE trajectories SET verified_win = ? WHERE id = ?", (turn["verified_win"], by_resp[rj][0]))
             continue
-        cnt = import_translated_turns(store, extractor(jf), bucket_id=bucket_id, session_id=sid, model_used=model_tag)
+        cnt = import_translated_turns(store, extracted, bucket_id=bucket_id, session_id=sid, model_used=model_tag)
         if cnt > 0:
             imported += 1
             turns_total += cnt

@@ -132,6 +132,7 @@ def create_app(config: ProxyConfig | None = None, store: ProxyStore | None = Non
             verified_win=body.verified_win,
             trajectory_id=body.trajectory_id,
             session_id=body.session_id,
+            harness_id=body.harness_id,
         )
         if updated == 0:
             raise HTTPException(status_code=404, detail="Matching trajectory not found")

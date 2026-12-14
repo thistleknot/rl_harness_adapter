@@ -379,11 +379,24 @@ def test_hybrid_grpo_advantages_and_schulman_kl() -> None:
 
     # All-fail or all-pass group -> zero advantage (no gradient)
     assert compute_group_advantages([0.0, 0.0, 0.0]) == [0.0, 0.0, 0.0]
-    # Hint-injected mixed group (1 off-policy win + 3 on-policy fails) -> +1.73, -0.58...
+    # Dr. GRPO centered advantages (r - mean) and legacy std-normalized GRPO
     advs = compute_group_advantages([1.0, 0.0, 0.0, 0.0])
-    assert advs[0] > 1.0 and all(a < 0.0 for a in advs[1:])
+    assert advs == [0.75, -0.25, -0.25, -0.25]
+    legacy_advs = compute_group_advantages([1.0, 0.0, 0.0, 0.0], dr_grpo=False)
+    assert legacy_advs[0] > 1.0 and all(a < 0.0 for a in legacy_advs[1:])
     # Single off-policy bootstrap
     assert compute_group_advantages([1.0], pure_off_policy=True) == [1.0]
+
+    # Dr. GRPO length_norm_const removes 1/|o_i| length dilution
+    short_loss, _ = compute_grpo_loss_from_logprobs(
+        torch.tensor([-1.0, -1.0]), torch.tensor([-1.0, -1.0]), torch.tensor([-1.0, -1.0]),
+        advantage=1.0, length_norm_const=10.0,
+    )
+    long_loss, _ = compute_grpo_loss_from_logprobs(
+        torch.tensor([-1.0] * 6), torch.tensor([-1.0] * 6), torch.tensor([-1.0] * 6),
+        advantage=1.0, length_norm_const=10.0,
+    )
+    assert abs(float(long_loss) - 3.0 * float(short_loss)) < 1e-5
 
     # Schulman k3 KL is 0 when theta == ref, and > 0 when theta != ref
     logp_ref = torch.tensor([-1.0, -2.0], dtype=torch.float32)
@@ -479,7 +492,7 @@ def test_agy_importer_and_cli(tmp_path: Path) -> None:
     resp = json.loads(row["response_json"])
     assert resp["tool_calls"][0]["function"]["name"] == "read"
     assert json.loads(resp["tool_calls"][0]["function"]["arguments"]) == {"filePath": "app.py"}
-    assert row["tool_valid"] == 1 and row["verified_win"] == 1
+    assert row["tool_valid"] == 1 and row["verified_win"] is None
 
     assert cli_main(["--db", str(db_path), "status"]) == 0
 
@@ -645,10 +658,12 @@ def test_safeagents_reward_bonus_and_repo2rl(tmp_path: Path) -> None:
     assert finding.blocked is True and "test_runner_patch" in finding.flags
     assert compute_harness_reward(True, n_tool_calls=2, safe_finding=finding) == 0.0
 
-    # 2. Tool-call efficiency bonus: 1.0 + 0.1 * clip(1 - n_calls/30, 0, 1)
+    # 2. Tool-call efficiency + pass-gated <think> conciseness bonus (REQ-24)
     assert abs(compute_harness_reward(True, n_tool_calls=0) - 1.1) < 1e-6
     assert abs(compute_harness_reward(True, n_tool_calls=15) - 1.05) < 1e-6
     assert abs(compute_harness_reward(True, n_tool_calls=30) - 1.0) < 1e-6
+    assert compute_harness_reward(True, n_tool_calls=2, think_chars=100) > compute_harness_reward(True, n_tool_calls=2, think_chars=1800)
+    assert compute_harness_reward(False, n_tool_calls=2, think_chars=10) == 0.0
 
     # 3. Repo2RL task synthesis + mixed-difficulty filter
     store = ProxyStore(tmp_path / "r2r.db")
@@ -791,7 +806,11 @@ def test_contrastive_negatives_and_translator_error_tagging(tmp_path: Path) -> N
     assert sum(1 for s in kto_samples if s["is_desirable"]) == 1
     assert sum(1 for s in kto_samples if not s["is_desirable"]) == 2
 
-    assert cli_main(["--db", str(db_path), "agy-sweep", "--bucket", "opencode:tool_orch", "--min-new-rows", "1", "--dry-run"]) == 0
+    from unittest.mock import patch
+    empty_stats = {"files_scanned": 0, "files_imported": 0, "turns_inserted": 0}
+    with patch("rl_harness_proxy.cli.import_all_agy_transcripts", return_value=empty_stats), \
+         patch("rl_harness_proxy.cli.import_all_sessions", return_value=empty_stats):
+        assert cli_main(["--db", str(db_path), "agy-sweep", "--bucket", "opencode:tool_orch", "--min-new-rows", "1", "--dry-run"]) == 0
 
 
 def test_proxy_tags_empty_or_truncated_response_as_failure(tmp_path: Path) -> None:
@@ -888,4 +907,223 @@ def test_segment_backfill_same_prefix_dpo_and_no_negative_only_sweep(tmp_path: P
     assert extract_organic_dpo_pairs(store, "opencode:coder") == []
 
     # Negative-only bucket (min_new_rows=5 > 2 positives) must wait rather than train negative-only KTO
-    assert cli_main(["--db", str(db_path), "agy-sweep", "--bucket", "opencode:coder", "--min-new-rows", "5"]) == 0
+    from unittest.mock import patch
+    empty_stats = {"files_scanned": 0, "files_imported": 0, "turns_inserted": 0}
+    with patch("rl_harness_proxy.cli.import_all_agy_transcripts", return_value=empty_stats), \
+         patch("rl_harness_proxy.cli.import_all_sessions", return_value=empty_stats):
+        assert cli_main(["--db", str(db_path), "agy-sweep", "--bucket", "opencode:coder", "--min-new-rows", "5"]) == 0
+
+
+def test_t11_strict_translation_and_verification(tmp_path: Path) -> None:
+    from rl_harness_proxy.agy_importer import extract_agy_trajectories, translate_agy_tool_call
+    from rl_harness_proxy.log_translators import extract_claude_trajectories, extract_codex_trajectories, import_all_sessions
+
+    assert translate_agy_tool_call("edit_file", {"Path": "a.py", "Edits": [{"Target": "x", "Replacement": "y"}]}) is None
+    assert translate_agy_tool_call("read_file", {"Path": "a.py", "StartLine": "bad", "EndLine": "10"}) == ("read", {"filePath": "a.py"})
+    assert translate_agy_tool_call("read_file", {"Path": "a.py", "StartLine": 5, "EndLine": 12}) == ("read", {"filePath": "a.py", "offset": 5, "limit": 8})
+
+    # Unknown tool_use_id must NOT label unrelated prior turn; non-test read pass text must NOT set verified_win=1;
+    # "1 failed, 4 passed" must set verified_win=0; mixed supported+unsupported turn must be dropped.
+    c_dir = tmp_path / "c" / "p1"
+    c_dir.mkdir(parents=True)
+    c_file = c_dir / "s1.jsonl"
+    c_file.write_text(
+        "\n".join([
+            json.dumps({"type": "user", "message": {"role": "user", "content": "Check a.py"}}),
+            json.dumps({"type": "assistant", "message": {"role": "assistant", "content": [
+                {"type": "thinking", "thinking": "Read a.py first."},
+                {"type": "tool_use", "id": "ok_read", "name": "Read", "input": {"file_path": "a.py"}},
+            ]}}),
+            json.dumps({"type": "user", "message": {"role": "user", "content": [
+                {"type": "tool_result", "tool_use_id": "ok_read", "content": "5 passed"},
+                {"type": "tool_result", "tool_use_id": "unknown_id", "is_error": True, "content": "boom"},
+            ]}}),
+            json.dumps({"type": "assistant", "message": {"role": "assistant", "content": [
+                {"type": "thinking", "thinking": "Mixed turn should drop."},
+                {"type": "tool_use", "id": "mix1", "name": "Read", "input": {"file_path": "a.py"}},
+                {"type": "tool_use", "id": "mix2", "name": "apply_patch", "input": {"patch": "..."}},
+            ]}}),
+            json.dumps({"type": "assistant", "message": {"role": "assistant", "content": [
+                {"type": "thinking", "thinking": "Run pytest."},
+                {"type": "tool_use", "id": "t_fail", "name": "Bash", "input": {"command": "pytest"}},
+            ]}}),
+            json.dumps({"type": "user", "message": {"role": "user", "content": [
+                {"type": "tool_result", "tool_use_id": "t_fail", "content": "1 failed, 4 passed"},
+            ]}}),
+        ]) + "\n",
+        encoding="utf-8",
+    )
+    c_turns = extract_claude_trajectories(c_file)
+    assert len(c_turns) == 2
+    assert "verified_win" not in c_turns[0]
+    assert c_turns[1]["verified_win"] == 0
+
+    # Codex non-object JSON args must not crash
+    cx_file = tmp_path / "cx.jsonl"
+    cx_file.write_text(
+        "\n".join([
+            json.dumps({"type": "response_item", "payload": {"type": "message", "role": "user", "content": [{"type": "input_text", "text": "hi"}]}}),
+            json.dumps({"type": "response_item", "payload": {"type": "function_call", "call_id": "c1", "name": "shell_command", "arguments": "[1, 2]"}}),
+        ]) + "\n",
+        encoding="utf-8",
+    )
+    assert extract_codex_trajectories(cx_file) == []
+
+    # AGY tool_result pass on run_command pytest marks verified_win=1
+    agy_file = tmp_path / "agy.jsonl"
+    agy_file.write_text(
+        "\n".join([
+            json.dumps({"type": "user", "message": {"role": "user", "content": "Run tests"}}),
+            json.dumps({"type": "assistant", "message": {"role": "assistant", "content": [
+                {"type": "thinking", "thinking": "Run pytest now."},
+                {"type": "tool_use", "id": "a1", "name": "run_command", "input": {"CommandLine": "pytest -q"}},
+            ]}}),
+            json.dumps({"type": "user", "message": {"role": "user", "content": [
+                {"type": "tool_result", "tool_use_id": "a1", "content": "3 passed in 0.2s"},
+            ]}}),
+        ]) + "\n",
+        encoding="utf-8",
+    )
+    agy_turns = extract_agy_trajectories(agy_file)
+    assert len(agy_turns) == 1 and agy_turns[0]["verified_win"] == 1
+
+    # Re-importing an already-seen session updates newly appended outcomes without duplicating rows
+    db_path = tmp_path / "resync.db"
+    store = ProxyStore(db_path)
+    s2 = c_dir / "s2.jsonl"
+    s2.write_text(
+        "\n".join([
+            json.dumps({"type": "user", "message": {"role": "user", "content": "Run pytest"}}),
+            json.dumps({"type": "assistant", "message": {"role": "assistant", "content": [
+                {"type": "thinking", "thinking": "Run pytest."},
+                {"type": "tool_use", "id": "b1", "name": "Bash", "input": {"command": "pytest"}},
+            ]}}),
+        ]) + "\n",
+        encoding="utf-8",
+    )
+    import_all_sessions(store, "claude", root_dir=tmp_path / "c")
+    with open(s2, "a", encoding="utf-8") as fh:
+        fh.write(json.dumps({"type": "user", "message": {"role": "user", "content": [
+            {"type": "tool_result", "tool_use_id": "b1", "content": "2 passed in 0.1s"},
+        ]}}) + "\n")
+    import_all_sessions(store, "claude", root_dir=tmp_path / "c")
+    with store.connect() as con:
+        rows = con.execute("SELECT verified_win FROM trajectories WHERE session_id='claude:s2'").fetchall()
+    assert len(rows) == 1 and rows[0][0] == 1
+
+
+def test_t12_trace_filter_declared_tools_and_required_args() -> None:
+    from rl_harness_proxy.trace_filter import validate_tool_calls
+
+    resp_read = {"tool_calls": [{"id": "1", "type": "function", "function": {"name": "read", "arguments": "{}"}}]}
+    ok, _, reason = validate_tool_calls(None, resp_read, harness_declared_tools=[])
+    assert not ok and reason == "undeclared_response_tool:read"
+
+    ok2, _, reason2 = validate_tool_calls(None, resp_read, harness_declared_tools=["read"])
+    assert not ok2 and reason2 == "missing_required_arg:read.filePath"
+
+    resp_bash = {"tool_calls": [{"id": "2", "type": "function", "function": {"name": "bash", "arguments": json.dumps({"command": "   "})}}]}
+    ok3, _, reason3 = validate_tool_calls(None, resp_bash, harness_declared_tools=["bash"])
+    assert not ok3 and reason3 == "empty_required_arg:bash.command"
+
+
+def test_t13_kto_tools_and_consumed_negatives(tmp_path: Path) -> None:
+    from unittest.mock import patch
+    from rl_harness_proxy.cli import main as cli_main
+    from rl_harness_proxy.consolidator import build_kto_samples
+
+    db_path = tmp_path / "t13.db"
+    store = ProxyStore(db_path)
+    pos_id = store.insert_trajectory(
+        session_id="s1", harness_id="opencode", bucket_id="opencode:coder",
+        provider="openrouter", model_used="m",
+        messages_json=json.dumps([{"role": "user", "content": "hi"}]),
+        response_json=json.dumps({"role": "assistant", "reasoning_content": "plan", "content": "ok"}),
+        reasoning_chars=4, has_valid_reasoning=True, tool_call_count=0,
+        tokens_in=1, tokens_out=1, cost_usd=0.0, is_streamed=False,
+        tool_valid=True, terms_eligible=True, is_held_out=False, verified_win=1,
+    )
+    neg_id = store.insert_trajectory(
+        session_id="s1", harness_id="opencode", bucket_id="opencode:coder",
+        provider="openrouter", model_used="m",
+        messages_json=json.dumps([{"role": "user", "content": "hi"}]),
+        response_json=json.dumps({"role": "assistant", "reasoning_content": "bad", "content": "err"}),
+        reasoning_chars=3, has_valid_reasoning=True, tool_call_count=0,
+        tokens_in=1, tokens_out=1, cost_usd=0.0, is_streamed=False,
+        tool_valid=True, terms_eligible=True, is_held_out=False, verified_win=0,
+    )
+
+    tools = [{"type": "function", "function": {"name": "read", "parameters": {"type": "object", "properties": {}}}}]
+    kto = build_kto_samples(
+        [{"id": pos_id, "messages_json": json.dumps([{"role": "user", "content": "hi"}]), "response_json": json.dumps({"role": "assistant", "content": "ok"})}],
+        [{"id": neg_id, "session_id": "s1", "messages_json": json.dumps([{"role": "user", "content": "hi"}]), "response_json": json.dumps({"role": "assistant", "content": "err"})}],
+        tools=tools,
+    )
+    assert len(kto) == 2 and all(s.get("tools") == tools for s in kto)
+
+    empty_stats = {"files_scanned": 0, "files_imported": 0, "turns_inserted": 0}
+    captured: list[list[dict]] = []
+    def _fake_kto(*, samples, **kwargs):
+        captured.append(samples)
+        return tmp_path / "out"
+
+    with patch("rl_harness_proxy.cli.import_all_agy_transcripts", return_value=empty_stats), \
+         patch("rl_harness_proxy.cli.import_all_sessions", return_value=empty_stats), \
+         patch("rl_harness_proxy.cli.acquire_vram_budget", return_value=None), \
+         patch("rl_harness_proxy.trainer.run_contrastive_training", side_effect=_fake_kto):
+        assert cli_main(["--db", str(db_path), "agy-sweep", "--bucket", "opencode:coder", "--min-new-rows", "1"]) == 0
+
+    assert len(captured) == 1 and all("tools" in s for s in captured[0])
+    with store.connect() as con:
+        trained = dict(con.execute("SELECT id, trained_on FROM trajectories").fetchall())
+    assert trained == {pos_id: 1, neg_id: 1}
+
+
+def test_t14_outcomes_harness_isolation_and_pi_buckets(tmp_path: Path) -> None:
+    store = ProxyStore(tmp_path / "t14.db")
+    assert store.get_bucket_route("pi:coder") is not None
+    assert store.get_bucket_route("pi:oracle_debug") is not None
+
+    tid = store.insert_trajectory(
+        session_id="shared-sess", harness_id="opencode", bucket_id="opencode:coder",
+        provider="openrouter", model_used="m",
+        messages_json="[]", response_json="{}",
+        reasoning_chars=0, has_valid_reasoning=False, tool_call_count=0,
+        tokens_in=1, tokens_out=1, cost_usd=0.0, is_streamed=False,
+        tool_valid=True, terms_eligible=True, is_held_out=False, verified_win=None,
+    )
+    assert store.record_outcome(verified_win=1, trajectory_id=tid, harness_id="pi") == 0
+    assert store.record_outcome(verified_win=1, trajectory_id=tid, harness_id="opencode") == 1
+
+
+def test_t15_adapter_reconcile_and_disabled_pruning(tmp_path: Path, monkeypatch) -> None:
+    import importlib.util
+    adapter_path = Path.home() / ".harness" / "adapter.py"
+    monkeypatch.syspath_prepend(str(adapter_path.parent))
+    spec = importlib.util.spec_from_file_location("harness_adapter_test", adapter_path)
+    assert spec and spec.loader
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+
+    pi_models = tmp_path / "models.json"
+    cfg_on = {
+        "rl_harness_proxy": {
+            "enabled": True,
+            "proxy_base_url": "http://127.0.0.1:4010",
+            "providers": {
+                "rl-proxy": {
+                    "name": "RL Proxy",
+                    "models": {"qwopus35-4b-v3-mtp": {"name": "Qwopus", "reasoning": True}},
+                }
+            },
+        }
+    }
+    assert mod._project_rl_proxy_providers(cfg_on, client="pi", target_path=pi_models, apply=True) is True
+    data = json.loads(pi_models.read_text(encoding="utf-8"))
+    assert "rl-proxy" in data["providers"]
+    assert data["providers"]["rl-proxy"]["baseUrl"] == "http://127.0.0.1:4010/h/pi/v1"
+
+    cfg_off = {"rl_harness_proxy": {"enabled": False, "providers": {"rl-proxy": {}}}}
+    assert mod._project_rl_proxy_providers(cfg_off, client="pi", target_path=pi_models, apply=True) is True
+    data_after = json.loads(pi_models.read_text(encoding="utf-8"))
+    assert "rl-proxy" not in data_after["providers"]

@@ -88,8 +88,8 @@ def validate_tool_calls(
         if isinstance(fn, dict) and isinstance(fn.get("name"), str):
             req_tool_names.add(fn["name"])
 
-    if harness_declared_tools:
-        allowed = set(harness_declared_tools)
+    allowed: set[str] | None = set(harness_declared_tools) if harness_declared_tools is not None else None
+    if allowed is not None:
         undeclared = req_tool_names - allowed
         if undeclared:
             return False, len(response_message.get("tool_calls") or []), f"undeclared_request_tools:{sorted(undeclared)}"
@@ -111,6 +111,8 @@ def validate_tool_calls(
             return False, len(tool_calls), "missing_tool_name"
         if req_tool_names and name not in req_tool_names:
             return False, len(tool_calls), f"unknown_tool:{name}"
+        if allowed is not None and name not in allowed:
+            return False, len(tool_calls), f"undeclared_response_tool:{name}"
         raw_args = fn.get("arguments", "{}")
         if isinstance(raw_args, str):
             try:
@@ -119,8 +121,30 @@ def validate_tool_calls(
                 return False, len(tool_calls), f"invalid_json_args:{name}"
             if not isinstance(parsed, dict):
                 return False, len(tool_calls), f"args_not_object:{name}"
-        elif not isinstance(raw_args, dict):
+        elif isinstance(raw_args, dict):
+            parsed = raw_args
+        else:
             return False, len(tool_calls), f"args_invalid_type:{name}"
+
+        req_keys = {
+            "read": ("filePath",),
+            "write": ("filePath", "content"),
+            "edit": ("filePath", "oldString"),
+            "bash": ("command",),
+            "grep": ("pattern",),
+            "glob": ("pattern",),
+        }.get(name, ())
+        for rk in req_keys:
+            if rk not in parsed or parsed[rk] is None:
+                return False, len(tool_calls), f"missing_required_arg:{name}.{rk}"
+            if rk == "content":
+                if not isinstance(parsed[rk], str):
+                    return False, len(tool_calls), f"invalid_required_arg:{name}.{rk}"
+            elif rk == "oldString":
+                if not isinstance(parsed[rk], str) or len(parsed[rk]) == 0:
+                    return False, len(tool_calls), f"empty_required_arg:{name}.{rk}"
+            elif not isinstance(parsed[rk], str) or not parsed[rk].strip():
+                return False, len(tool_calls), f"empty_required_arg:{name}.{rk}"
 
     return True, len(tool_calls), None
 

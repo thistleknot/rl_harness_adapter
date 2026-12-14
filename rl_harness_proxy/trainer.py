@@ -270,13 +270,21 @@ def run_qlora_kl_training(
     return out
 
 
-def compute_group_advantages(rewards: list[float], *, pure_off_policy: bool = False) -> list[float]:
-    """Compute GRPO group-relative advantages; falls back to +1.0 for single off-policy bootstrap."""
+def compute_group_advantages(
+    rewards: list[float],
+    *,
+    pure_off_policy: bool = False,
+    dr_grpo: bool = True,
+) -> list[float]:
+    """Compute Dr. GRPO centered advantages (r - mean) or legacy std-normalized GRPO."""
     if not rewards:
         return []
     if len(rewards) == 1 and pure_off_policy:
         return [1.0]
     mean_r = sum(rewards) / len(rewards)
+    if dr_grpo:
+        centered = [r - mean_r for r in rewards]
+        return [0.0 for _ in rewards] if all(abs(c) < 1e-6 for c in centered) else centered
     var_r = sum((r - mean_r) ** 2 for r in rewards) / len(rewards)
     std_r = var_r ** 0.5
     if std_r < 1e-6:
@@ -292,10 +300,12 @@ def compute_grpo_loss_from_logprobs(
     advantage: float,
     clip_eps: float = 0.2,
     kl_beta: float = 0.05,
+    length_norm_const: float | None = None,
 ) -> tuple[Any, dict[str, float]]:
-    """Clipped importance-sampled GRPO policy loss + Schulman k3 reverse-KL penalty.
+    """Clipped importance-sampled Dr. GRPO policy loss + Schulman k3 reverse-KL penalty.
 
-    Implements the off-policy / on-policy hybrid objective from docs/references/gemini.md.
+    When `length_norm_const` is set (Dr. GRPO, REQ-24), normalizes token losses by
+    a fixed constant instead of per-sequence `1/|o_i|` to remove length bias.
     """
     import torch
 
@@ -304,10 +314,17 @@ def compute_grpo_loss_from_logprobs(
     clipped_ratio = torch.clamp(ratio, 1.0 - clip_eps, 1.0 + clip_eps)
 
     adv_t = torch.tensor(advantage, dtype=logp_theta.dtype, device=logp_theta.device)
-    pg_loss = -torch.min(ratio * adv_t, clipped_ratio * adv_t).mean()
+    token_pg = -torch.min(ratio * adv_t, clipped_ratio * adv_t)
 
     log_ref_diff = torch.clamp(logp_ref.detach() - logp_theta, min=-10.0, max=10.0)
-    approx_kl = (torch.exp(log_ref_diff) - log_ref_diff - 1.0).mean()
+    token_kl = torch.exp(log_ref_diff) - log_ref_diff - 1.0
+
+    if length_norm_const is not None and length_norm_const > 0:
+        pg_loss = token_pg.sum() / float(length_norm_const)
+        approx_kl = token_kl.sum() / float(length_norm_const)
+    else:
+        pg_loss = token_pg.mean()
+        approx_kl = token_kl.mean()
 
     total_loss = pg_loss + kl_beta * approx_kl
     metrics = {
@@ -432,6 +449,7 @@ def run_hybrid_grpo_training(
                     advantage=adv,
                     clip_eps=clip_eps,
                     kl_beta=kl_beta,
+                    length_norm_const=float(max_length),
                 )
                 (loss / max(1, len(group))).backward()
                 del loss, logp_theta, logp_ref
