@@ -166,6 +166,6 @@ def test_opencode_config_has_rl_proxy_provider() -> None:
     cfg = json.loads(CONFIG.read_text(encoding="utf-8"))
     prov = cfg["provider"]["rl-proxy"]
     assert prov["options"]["baseURL"] == "http://127.0.0.1:4010/h/opencode/v1"
-    assert set(prov["models"]) == {"qwopus35-4b-v3-mtp", "kestrel-4b-coder"}
+    assert {"qwopus35-4b-v3-mtp", "kestrel-4b-coder", "qwen4-9b"} <= set(prov["models"])
     assert all(m["reasoning"] is True for m in prov["models"].values())
     assert {"openrouter", "litellm", "local-party"} <= set(cfg["provider"])

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import os
 import random
 from dataclasses import dataclass
@@ -16,6 +17,9 @@ from rl_harness_proxy.store import BucketRoute, ProxyStore
 from rl_harness_proxy.trace_filter import analyze_response_trace, extract_text_from_content
 
 
+logger = logging.getLogger("rl_harness_proxy")
+
+
 @dataclass
 class ProxyConfig:
     """Runtime configuration for the proxy server."""
@@ -24,6 +28,8 @@ class ProxyConfig:
     local_model_override: str = ""
     openrouter_url: str = "https://openrouter.ai/api/v1/chat/completions"
     openrouter_api_key: str = ""
+    nvidia_url: str = "https://integrate.api.nvidia.com/v1/chat/completions"
+    nvidia_api_key: str = ""
     oracle_model_override: str = ""
     held_out_rate: float = 0.10
     default_harness: str = "opencode"
@@ -40,8 +46,10 @@ class OutcomePayload(BaseModel):
 def classify_bucket_name(payload: dict[str, Any], headers: dict[str, str]) -> str:
     """Assign a request to exactly one logical bucket (REQ-1)."""
     explicit = headers.get("x-bucket") or (payload.get("metadata") or {}).get("bucket")
-    if explicit in {"tool_orch", "coder", "oracle_debug"}:
+    if explicit in {"tool_orch", "coder", "oracle_debug", "qwen4_research"}:
         return str(explicit)
+    if str(payload.get("model") or "").lower() in {"qwen4-9b", "qwen4-9b-128k"}:
+        return "qwen4_research"
 
     messages = payload.get("messages") or []
     last_text = extract_text_from_content(messages[-1].get("content")) if messages else ""
@@ -163,8 +171,12 @@ def create_app(config: ProxyConfig | None = None, store: ProxyStore | None = Non
             provider = "local"
             terms_eligible = True
         else:
-            target_url = cfg.openrouter_url
-            api_key = cfg.openrouter_api_key or os.environ.get("OPENROUTER_API_KEY", "")
+            if route.oracle_provider == "nvidia" and cfg.openrouter_url == "https://openrouter.ai/api/v1/chat/completions":
+                target_url = cfg.nvidia_url
+                api_key = cfg.nvidia_api_key or os.environ.get("NVIDIA_APIKEY") or os.environ.get("NVIDIA_API_KEY") or ""
+            else:
+                target_url = cfg.openrouter_url
+                api_key = cfg.openrouter_api_key or os.environ.get("OPENROUTER_API_KEY", "")
             upstream_headers = {
                 "Authorization": f"Bearer {api_key}",
                 "Content-Type": "application/json",
@@ -194,6 +206,8 @@ def create_app(config: ProxyConfig | None = None, store: ProxyStore | None = Non
             )
             usage = data.get("usage") or {}
             analysis = analyze_response_trace(payload, choice_msg, harness_declared_tools=declared_tools)
+            if not analysis.tool_valid:
+                logger.warning("tool_valid=False session=%s reason=%s", session_id, analysis.rejection_reason)
             traj_id = db.insert_trajectory(
                 session_id=session_id,
                 harness_id=harness_id,
@@ -256,6 +270,8 @@ def create_app(config: ProxyConfig | None = None, store: ProxyStore | None = Non
                     not (choice_msg.get("content") or "").strip() and not (choice_msg.get("tool_calls") or [])
                 )
                 analysis = analyze_response_trace(payload, choice_msg, harness_declared_tools=declared_tools)
+                if not analysis.tool_valid:
+                    logger.warning("tool_valid=False session=%s reason=%s", session_id, analysis.rejection_reason)
                 db.insert_trajectory(
                     session_id=session_id,
                     harness_id=harness_id,

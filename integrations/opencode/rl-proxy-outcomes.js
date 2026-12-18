@@ -36,14 +36,14 @@ const PASS_SIGNS = /\b[1-9]\d*\s+passed\b|^Ran\s+[1-9]\d*\s+tests? in [\d.]+s\s*
  * @returns {1|0|null} 1 passed, 0 failed, null not a test run or unclear.
  */
 function classifyOutcome(tool, args, output) {
-  const text = typeof output === 'string' ? output : (output && (output.output || output.error)) || '';
+  const text = typeof output === 'string' ? output : (output && (output.output || output.content || output.error)) || '';
   const isToolError =
     Boolean(output && typeof output === 'object' && output.isError) ||
     /^(?:Error:|tool result error|schema error|ENOENT\b|EACCES\b|Permission denied)/im.test(text);
   if (isToolError) return 0;
-  if (tool !== 'bash') return null;
-  const command = (args && args.command) || '';
-  const looksLikeTestRun = TEST_COMMAND.test(command) || (!command && /test session starts|^Ran \d+ tests?/m.test(text));
+  if (tool !== 'bash' && tool !== 'shell' && tool !== 'execute') return null;
+  const command = (args && (args.command || args.cmd)) || '';
+  const looksLikeTestRun = TEST_COMMAND.test(command) || (!command && /test session starts|^Ran \d+ tests?|\b\d+\s+passed in [\d.]+s/m.test(text));
   if (!looksLikeTestRun) return null;
   if (FAIL_SIGNS.test(text)) return 0;
   if (PASS_SIGNS.test(text)) return 1;
@@ -80,4 +80,29 @@ const RLProxyOutcomes = async () => ({
 
 RLProxyOutcomes.classifyOutcome = classifyOutcome;
 
-module.exports = { id: 'rl-proxy-outcomes', server: RLProxyOutcomes };
+export { classifyOutcome, RLProxyOutcomes as server };
+
+export default {
+  id: 'rl-proxy-outcomes',
+  async setup(ctx) {
+    const hooks = await RLProxyOutcomes(ctx);
+    if (ctx?.session?.hook) {
+      try {
+        await ctx.session.hook('http.request', async (event) => {
+          const headers = event?.headers || {};
+          await hooks['chat.headers']({ sessionID: event?.sessionID }, { headers });
+        });
+      } catch (_) {
+        // Optional hook in OpenCode v2 builds without http.request.
+      }
+    }
+    if (ctx?.tool?.hook) {
+      await ctx.tool.hook('execute.after', async (event) => {
+        await hooks['tool.execute.after'](
+          { tool: event?.tool ?? event?.name ?? '', args: event?.args ?? event?.input, sessionID: event?.sessionID },
+          event?.output ?? event,
+        );
+      });
+    }
+  },
+};

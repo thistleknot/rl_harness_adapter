@@ -126,25 +126,29 @@ def validate_tool_calls(
         else:
             return False, len(tool_calls), f"args_invalid_type:{name}"
 
-        req_keys = {
-            "read": ("filePath",),
-            "write": ("filePath", "content"),
-            "edit": ("filePath", "oldString"),
-            "bash": ("command",),
-            "grep": ("pattern",),
-            "glob": ("pattern",),
+        req_groups = {
+            "read": (("filePath", "path", "file_path"),),
+            "write": (("filePath", "path", "file_path"), ("content",)),
+            "edit": (("filePath", "path", "file_path"), ("oldString", "old_string")),
+            "bash": (("command",),),
+            "shell": (("command",),),
+            "grep": (("pattern",),),
+            "glob": (("pattern",),),
         }.get(name, ())
-        for rk in req_keys:
-            if rk not in parsed or parsed[rk] is None:
-                return False, len(tool_calls), f"missing_required_arg:{name}.{rk}"
-            if rk == "content":
-                if not isinstance(parsed[rk], str):
-                    return False, len(tool_calls), f"invalid_required_arg:{name}.{rk}"
-            elif rk == "oldString":
-                if not isinstance(parsed[rk], str) or len(parsed[rk]) == 0:
-                    return False, len(tool_calls), f"empty_required_arg:{name}.{rk}"
-            elif not isinstance(parsed[rk], str) or not parsed[rk].strip():
-                return False, len(tool_calls), f"empty_required_arg:{name}.{rk}"
+        for aliases in req_groups:
+            primary = aliases[0]
+            present = [k for k in aliases if k in parsed and parsed[k] is not None]
+            if not present:
+                return False, len(tool_calls), f"missing_required_arg:{name}.{primary}"
+            val = parsed[present[0]]
+            if primary == "content":
+                if not isinstance(val, str):
+                    return False, len(tool_calls), f"invalid_required_arg:{name}.{primary}"
+            elif primary == "oldString":
+                if not isinstance(val, str) or len(val) == 0:
+                    return False, len(tool_calls), f"empty_required_arg:{name}.{primary}"
+            elif not isinstance(val, str) or not val.strip():
+                return False, len(tool_calls), f"empty_required_arg:{name}.{primary}"
 
     return True, len(tool_calls), None
 

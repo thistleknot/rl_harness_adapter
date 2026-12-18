@@ -114,8 +114,9 @@ CREATE TABLE IF NOT EXISTS consolidation_runs (
 """
 
 DEFAULT_OPENCODE_TOOLS = [
-    "bash", "read", "write", "edit", "glob", "grep",
-    "list", "webfetch", "todowrite", "todoread", "task", "skill",
+    "bash", "shell", "execute", "read", "write", "edit", "glob", "grep",
+    "list", "webfetch", "websearch", "todowrite", "todoread", "task", "subagent", "skill",
+    "question", "apply_patch", "batch", "lsp",
 ]
 
 
@@ -131,6 +132,7 @@ class BucketRoute:
     oracle_model_id: str
     allows_output_training: bool
     current_gguf_path: str | None
+    oracle_provider: str = "openrouter"
 
 
 class ProxyStore:
@@ -183,6 +185,15 @@ class ProxyStore:
                         32768,
                         1,
                     ),
+                    (
+                        "qwen4-9b",
+                        "AGofficial/Qwen4-9b-Preview",
+                        "hf.co/AGofficial/Qwen4-9b-Preview",
+                        "Qwen4-9B-Preview.gguf",
+                        "Q4_K_M",
+                        131072,
+                        0,
+                    ),
                 ],
             )
             con.executemany(
@@ -205,11 +216,13 @@ class ProxyStore:
                     ("z-ai/glm-5.3-flash", "openrouter", 1, "Secondary oracle configured in opencode"),
                     ("deepseek/deepseek-v4.1-flash-1017", "openrouter", 1, "DeepSeek oracle"),
                     ("anthropic/claude-sonnet-4", "openrouter", 0, "Restricted terms: oracle-only, no output training"),
+                    ("qwen/qwen4-35b-a3b", "nvidia", 1, "NVIDIA NIM Qwen4-35B-A3B open-weight oracle"),
                 ],
             )
             default_buckets = [
                 ("opencode:tool_orch", "tool_orch", "opencode", "qwopus35-4b-v3-mtp", "qwen/qwen3.8-flash", "shadow"),
                 ("opencode:coder", "coder", "opencode", "kestrel-4b-coder", "qwen/qwen3.8-flash", "shadow"),
+                ("opencode:qwen4_research", "qwen4_research", "opencode", "qwen4-9b", "qwen/qwen4-35b-a3b", "shadow"),
                 ("opencode:oracle_debug", "oracle_debug", "opencode", "qwopus35-4b-v3-mtp", "qwen/qwen3.8-flash", "oracle_only"),
                 ("harness:tool_orch", "tool_orch", "harness", "qwopus35-4b-v3-mtp", "qwen/qwen3.8-flash", "shadow"),
                 ("pi:tool_orch", "tool_orch", "pi", "qwopus35-4b-v3-mtp", "qwen/qwen3.8-flash", "shadow"),
@@ -239,7 +252,8 @@ class ProxyStore:
             row = con.execute(
                 """SELECT b.bucket_id, b.bucket_name, b.status, b.base_model_id,
                           m.hf_repo, m.gguf_repo, m.gguf_file,
-                          b.oracle_model_id, o.allows_output_training, b.current_gguf_path
+                          b.oracle_model_id, o.allows_output_training, b.current_gguf_path,
+                          o.provider_name
                    FROM adapter_buckets b
                    JOIN base_model_profiles m ON b.base_model_id = m.model_id
                    JOIN oracle_model_policies o ON b.oracle_model_id = o.oracle_model_id
@@ -258,6 +272,7 @@ class ProxyStore:
             oracle_model_id=row["oracle_model_id"],
             allows_output_training=bool(row["allows_output_training"]),
             current_gguf_path=row["current_gguf_path"],
+            oracle_provider=row["provider_name"],
         )
 
     def set_bucket_status(self, bucket_id: str, status: str, gguf_path: str | None = None) -> None:

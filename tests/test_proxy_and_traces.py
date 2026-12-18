@@ -1026,6 +1026,10 @@ def test_t12_trace_filter_declared_tools_and_required_args() -> None:
     ok3, _, reason3 = validate_tool_calls(None, resp_bash, harness_declared_tools=["bash"])
     assert not ok3 and reason3 == "empty_required_arg:bash.command"
 
+    resp_read_v2 = {"tool_calls": [{"id": "3", "type": "function", "function": {"name": "read", "arguments": json.dumps({"path": "rlv2/rl/ep_grpo.py"})}}]}
+    ok4, _, reason4 = validate_tool_calls(None, resp_read_v2, harness_declared_tools=["read"])
+    assert ok4 and reason4 is None
+
 
 def test_t13_kto_tools_and_consumed_negatives(tmp_path: Path) -> None:
     from unittest.mock import patch
@@ -1127,3 +1131,48 @@ def test_t15_adapter_reconcile_and_disabled_pruning(tmp_path: Path, monkeypatch)
     assert mod._project_rl_proxy_providers(cfg_off, client="pi", target_path=pi_models, apply=True) is True
     data_after = json.loads(pi_models.read_text(encoding="utf-8"))
     assert "rl-proxy" not in data_after["providers"]
+
+
+def test_qwen4_research_nvidia_oracle_routing(tmp_path: Path, monkeypatch) -> None:
+    from unittest.mock import AsyncMock, patch
+
+    db_path = tmp_path / "qwen4.db"
+    store = ProxyStore(db_path)
+    route = store.get_bucket_route("opencode:qwen4_research")
+    assert route is not None
+    assert route.base_model_id == "qwen4-9b"
+    assert route.oracle_model_id == "qwen/qwen4-35b-a3b"
+    assert route.oracle_provider == "nvidia"
+    assert route.allows_output_training is True
+    assert classify_bucket_name({"model": "qwen4-9b", "messages": [{"role": "user", "content": "hi"}]}, {}) == "qwen4_research"
+
+    monkeypatch.setenv("NVIDIA_APIKEY", "nvapi-test-key")
+    app = create_app(ProxyConfig(db_path=str(db_path), held_out_rate=0.0), store)
+    captured: dict[str, object] = {}
+
+    class _FakeResp:
+        status_code = 200
+        def json(self) -> dict:
+            return {
+                "choices": [{"message": {"role": "assistant", "reasoning_content": "Inspect v8 core.", "content": "ok"}, "finish_reason": "stop"}],
+                "usage": {"prompt_tokens": 5, "completion_tokens": 5},
+            }
+
+    async def _fake_post(self, url, json=None, headers=None, **kwargs):
+        captured["url"] = url
+        captured["model"] = (json or {}).get("model")
+        captured["auth"] = (headers or {}).get("Authorization")
+        return _FakeResp()
+
+    with patch("httpx.AsyncClient.post", new=_fake_post):
+        client = TestClient(app)
+        resp = client.post(
+            "/h/opencode/v1/chat/completions",
+            headers={"x-session-id": "qwen4-sess"},
+            json={"model": "qwen4-9b", "messages": [{"role": "user", "content": "Tap v8 router"}]},
+        )
+        assert resp.status_code == 200
+
+    assert captured["url"] == "https://integrate.api.nvidia.com/v1/chat/completions"
+    assert captured["model"] == "qwen/qwen4-35b-a3b"
+    assert captured["auth"] == "Bearer nvapi-test-key"
