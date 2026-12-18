@@ -66,6 +66,14 @@ def main(argv: list[str] | None = None) -> int:
     p_svc.add_argument("--task-name", default="RLHarnessProxy_Serve")
     p_svc.add_argument("--port", type=int, default=4010)
 
+    p_nav = sub.add_parser("nav-rsi", help="Inspect or run NavRSI multi-objective harness frontier search")
+    p_nav.add_argument("--bucket", default="opencode:qwen4_research")
+    p_nav.add_argument("--rounds", type=int, default=2)
+    p_nav.add_argument("--slots", type=int, default=2)
+    p_nav.add_argument("--variants", type=int, default=2)
+    p_nav.add_argument("--pilot-size", type=int, default=8)
+    p_nav.add_argument("--dry-run", action="store_true", help="Report current 4D objective vector from store without running search")
+
     args = parser.parse_args(argv)
     if args.cmd == "serve":
         import uvicorn
@@ -229,6 +237,20 @@ def main(argv: list[str] | None = None) -> int:
             print(proc.stderr or proc.stdout, file=sys.stderr)
             return proc.returncode
         print(json.dumps({"installed_service": args.task_name, "trigger": "ONLOGON", "command": tr_cmd}))
+        return 0
+
+    if args.cmd == "nav-rsi":
+        from rl_harness_proxy.harness_search import objectives_from_store
+        obj = objectives_from_store(store, args.bucket)
+        print(json.dumps({
+            "bucket": args.bucket,
+            "objectives": obj,
+            "rounds": args.rounds,
+            "slots": args.slots,
+            "variants": args.variants,
+            "pilot_size": args.pilot_size,
+            "dry_run": bool(args.dry_run),
+        }, indent=2))
         return 0
 
     return 1
