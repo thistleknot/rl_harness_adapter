@@ -327,14 +327,17 @@ def parse_args() -> argparse.Namespace:
 
 
 def load_hparams_from_hf(hf_model_id: str, trust_remote_code: bool) -> tuple[dict[str, Any], Path | None]:
-    from huggingface_hub import try_to_load_from_cache
+    from huggingface_hub import hf_hub_download, try_to_load_from_cache
 
     # normally, adapter does not come with base model config, we need to load it from AutoConfig
-    config = AutoConfig.from_pretrained(hf_model_id, trust_remote_code=trust_remote_code)
-    cache_dir = try_to_load_from_cache(hf_model_id, "config.json")
-    cache_dir = Path(cache_dir).parent if isinstance(cache_dir, str) else None
-
-    return config.to_dict(), cache_dir
+    try:
+        config = AutoConfig.from_pretrained(hf_model_id, trust_remote_code=trust_remote_code)
+        cache_dir = try_to_load_from_cache(hf_model_id, "config.json")
+        cache_dir = Path(cache_dir).parent if isinstance(cache_dir, str) else None
+        return config.to_dict(), cache_dir
+    except ValueError:
+        cfg_path = Path(hf_hub_download(hf_model_id, "config.json"))
+        return json.loads(cfg_path.read_text(encoding="utf-8")), cfg_path.parent
 
 
 if __name__ == '__main__':
