@@ -79,6 +79,7 @@ CREATE TABLE IF NOT EXISTS trajectories (
     verified_win       INTEGER CHECK (verified_win IN (0, 1) OR verified_win IS NULL),
     trained_on         INTEGER NOT NULL DEFAULT 0,
     is_held_out        INTEGER NOT NULL DEFAULT 0,
+    aha_reviewed       INTEGER NOT NULL DEFAULT 0,
     created_at         DATETIME DEFAULT CURRENT_TIMESTAMP
 );
 
@@ -143,6 +144,9 @@ class ProxyStore:
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
         with self.connect() as con:
             con.executescript(SCHEMA_SQL)
+            cols = {r[1] for r in con.execute("PRAGMA table_info(trajectories)").fetchall()}
+            if "aha_reviewed" not in cols:
+                con.execute("ALTER TABLE trajectories ADD COLUMN aha_reviewed INTEGER NOT NULL DEFAULT 0")
         self.seed_defaults()
 
     @contextmanager
@@ -372,3 +376,26 @@ class ProxyStore:
                     updated += cur2.rowcount
                 return updated
         return 0
+
+    def list_unreviewed_aha_trajectories(self, *, limit: int = 500) -> list[dict[str, Any]]:
+        """Return trajectories not yet scanned for 'aha' prompt spans (aha_reviewed = 0)."""
+        with self.connect() as con:
+            rows = con.execute(
+                """SELECT id, session_id, harness_id, bucket_id, messages_json
+                   FROM trajectories
+                   WHERE aha_reviewed = 0
+                   ORDER BY id ASC LIMIT ?""",
+                (limit,),
+            ).fetchall()
+            return [dict(r) for r in rows]
+
+    def mark_aha_reviewed(self, trajectory_ids: list[int]) -> int:
+        """Tag trajectories as reviewed for 'aha' spans so rollouts are never scanned twice."""
+        if not trajectory_ids:
+            return 0
+        with self.connect() as con:
+            con.executemany(
+                "UPDATE trajectories SET aha_reviewed = 1 WHERE id = ?",
+                [(int(tid),) for tid in trajectory_ids],
+            )
+        return len(trajectory_ids)

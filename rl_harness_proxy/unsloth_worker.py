@@ -19,6 +19,8 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     p.add_argument("--max-seq-length", type=int, default=1024)
     p.add_argument("--max-steps", type=int, default=20)
     p.add_argument("--lr", type=float, default=1e-4)
+    p.add_argument("--warmup-ratio", type=float, default=0.13)
+    p.add_argument("--lr-scheduler-type", default="cosine")
     p.add_argument("--offload-layers", default="auto")
     p.add_argument("--save-gguf-lora", default=None)
     p.add_argument("--dry-run", action="store_true")
@@ -90,6 +92,8 @@ def main(argv: list[str] | None = None) -> int:
             gradient_accumulation_steps=4,
             max_steps=args.max_steps,
             learning_rate=args.lr,
+            warmup_ratio=args.warmup_ratio,
+            lr_scheduler_type=args.lr_scheduler_type,
             logging_steps=1,
             save_strategy="no",
             dataset_text_field="text",

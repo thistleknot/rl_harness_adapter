@@ -21,6 +21,58 @@ from rl_harness_proxy.store import ProxyStore
 from rl_harness_proxy.vram_guard import acquire_vram_budget, query_gpu_vram_gb
 
 
+def harvest_aha_from_store(
+    store: ProxyStore,
+    *,
+    ledger_path: Path | None = None,
+    limit: int = 500,
+) -> dict[str, int]:
+    """Scan unreviewed trajectories once for 'aha' spans and tag aha_reviewed=1."""
+    hooks_dir = Path.home() / ".harness" / "hooks"
+    if not hooks_dir.is_dir():
+        return {"scanned": 0, "captured": 0}
+    if str(hooks_dir) not in sys.path:
+        sys.path.insert(0, str(hooks_dir))
+    from aha_capture import DEFAULT_LEDGER, capture_aha_if_triggered
+
+    target_ledger = ledger_path or DEFAULT_LEDGER
+    rows = store.list_unreviewed_aha_trajectories(limit=limit)
+    if not rows:
+        return {"scanned": 0, "captured": 0}
+
+    captured = 0
+    reviewed_ids: list[int] = []
+    for row in rows:
+        reviewed_ids.append(int(row["id"]))
+        try:
+            msgs = json.loads(row.get("messages_json") or "[]")
+        except Exception:
+            continue
+        if not isinstance(msgs, list):
+            continue
+        for msg in msgs:
+            if not isinstance(msg, dict) or msg.get("role") != "user":
+                continue
+            content = msg.get("content")
+            if isinstance(content, list):
+                text = " ".join(
+                    str(part.get("text") or "")
+                    for part in content
+                    if isinstance(part, dict) and part.get("type") == "text"
+                )
+            else:
+                text = str(content or "")
+            if text and capture_aha_if_triggered(
+                text,
+                cwd=f"{row['harness_id']}:{row['session_id']}#traj={row['id']}",
+                ledger_path=target_ledger,
+                source=f"rollout:{row['harness_id']}",
+            ):
+                captured += 1
+    store.mark_aha_reviewed(reviewed_ids)
+    return {"scanned": len(reviewed_ids), "captured": captured}
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="rl-proxy", description="RL Harness Proxy CLI")
     parser.add_argument("--db", default="harness_router.db", help="Path to SQLite DB")
@@ -37,6 +89,8 @@ def main(argv: list[str] | None = None) -> int:
     p_serve.add_argument("--oracle-model", default="", help="Override oracle model ID (e.g. party-oracle)")
     p_serve.add_argument("--oracle-api-key-env", default="OPENROUTER_API_KEY",
                          help="Env var holding the oracle Bearer token")
+    p_serve.add_argument("--force-local", action="store_true",
+                         help="Route all requests to --local-url regardless of bucket status")
 
     p_agy = sub.add_parser("import-agy", help="Import Antigravity transcript.jsonl into SQLite")
     p_agy.add_argument("transcript", type=Path, help="Path to transcript.jsonl")
@@ -74,6 +128,16 @@ def main(argv: list[str] | None = None) -> int:
     p_nav.add_argument("--pilot-size", type=int, default=8)
     p_nav.add_argument("--dry-run", action="store_true", help="Report current 4D objective vector from store without running search")
 
+    p_spec = sub.add_parser("specialize", help="Run Model Specializer EDA, group-disjoint split, and strategy selection")
+    p_spec.add_argument("--data", required=True, help="Input JSONL dataset path (must include group_id)")
+    p_spec.add_argument("--eval-fraction", type=float, default=0.25)
+    p_spec.add_argument("--prefer-prompt-only", action="store_true")
+    p_spec.add_argument("--no-gpu", action="store_true")
+
+    p_aha = sub.add_parser("aha-harvest", help="Scan unreviewed rollouts once for 'aha' prompt spans and tag aha_reviewed=1")
+    p_aha.add_argument("--limit", type=int, default=500)
+    p_aha.add_argument("--ledger", default=str(Path.home() / ".harness" / "aha_prompts.md"))
+
     args = parser.parse_args(argv)
     if args.cmd == "serve":
         import uvicorn
@@ -85,6 +149,7 @@ def main(argv: list[str] | None = None) -> int:
             openrouter_url=args.oracle_url,
             openrouter_api_key=os.environ.get(args.oracle_api_key_env, ""),
             oracle_model_override=args.oracle_model,
+            force_local=args.force_local,
         )
         uvicorn.run(create_app(cfg), host=args.host, port=args.port)
         return 0
@@ -121,6 +186,7 @@ def main(argv: list[str] | None = None) -> int:
             "claude": import_all_sessions(store, "claude", bucket_id=args.bucket),
             "codex": import_all_sessions(store, "codex", bucket_id=args.bucket),
         }
+        stats["aha_harvest"] = harvest_aha_from_store(store)
         new_rows, replay_rows = sample_training_batch(
             store, args.bucket, min_new_rows=args.min_new_rows
         )
@@ -197,6 +263,11 @@ def main(argv: list[str] | None = None) -> int:
         print(json.dumps({"status": "trained_kto", "output_dir": str(out_dir), "records": len(samples), **stats}))
         return 0
 
+    if args.cmd == "aha-harvest":
+        res = harvest_aha_from_store(store, ledger_path=Path(args.ledger), limit=args.limit)
+        print(json.dumps(res, indent=2))
+        return 0
+
     if args.cmd == "install-task":
         workdir = Path(__file__).resolve().parents[1]
         db_abs = Path(args.db).resolve()
@@ -250,6 +321,29 @@ def main(argv: list[str] | None = None) -> int:
             "variants": args.variants,
             "pilot_size": args.pilot_size,
             "dry_run": bool(args.dry_run),
+        }, indent=2))
+        return 0
+
+    if args.cmd == "specialize":
+        from rl_harness_proxy.specializer import audit_dataset_eda, load_jsonl_rows, select_strategy, split_by_group
+        rows = load_jsonl_rows(Path(args.data))
+        eda = audit_dataset_eda(rows)
+        if not eda.passed:
+            print(json.dumps({"eda_passed": False, "reasons": eda.reasons}, indent=2))
+            return 2
+        split = split_by_group(rows, eval_fraction=args.eval_fraction)
+        dec = select_strategy(
+            eda,
+            train_rows=len(split.train_rows),
+            has_gpu_budget=not args.no_gpu,
+            prefer_prompt_only=bool(args.prefer_prompt_only),
+        )
+        print(json.dumps({
+            "eda_passed": True,
+            "train_rows": len(split.train_rows),
+            "eval_rows": len(split.eval_rows),
+            "strategy": dec.strategy,
+            "reason": dec.reason,
         }, indent=2))
         return 0
 

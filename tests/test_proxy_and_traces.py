@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 import json
+import ssl
+from unittest.mock import Mock
 from pathlib import Path
 
 import httpx
@@ -15,7 +17,7 @@ from rl_harness_proxy.consolidator import (
 )
 from rl_harness_proxy.evaluator import evaluate_held_out_parity
 from rl_harness_proxy.gguf_lora import convert_peft_to_gguf_lora
-from rl_harness_proxy.proxy import ProxyConfig, assemble_sse_chunks, classify_bucket_name, create_app
+from rl_harness_proxy.proxy import _upstream_client, ProxyConfig, assemble_sse_chunks, classify_bucket_name, create_app
 from rl_harness_proxy.store import ProxyStore
 from rl_harness_proxy.trace_filter import (
     analyze_response_trace,
@@ -1176,3 +1178,84 @@ def test_qwen4_research_nvidia_oracle_routing(tmp_path: Path, monkeypatch) -> No
     assert captured["url"] == "https://integrate.api.nvidia.com/v1/chat/completions"
     assert captured["model"] == "qwen/qwen4-35b-a3b"
     assert captured["auth"] == "Bearer nvapi-test-key"
+
+    # force_local=True routes even shadow buckets to local_url/local_model_override
+    local_app = create_app(
+        ProxyConfig(
+            db_path=str(db_path),
+            local_url="http://127.0.0.1:8080/v1/chat/completions",
+            local_model_override="particle-qwen4-opencode:64k",
+            held_out_rate=0.0,
+            force_local=True,
+        ),
+        store,
+    )
+    with patch("httpx.AsyncClient.post", new=_fake_post):
+        client2 = TestClient(local_app)
+        resp2 = client2.post(
+            "/h/opencode/v1/chat/completions",
+            headers={"x-session-id": "qwen4-local-sess"},
+            json={"model": "qwen4-9b", "messages": [{"role": "user", "content": "hi"}]},
+        )
+        assert resp2.status_code == 200
+    assert captured["url"] == "http://127.0.0.1:8080/v1/chat/completions"
+    assert captured["model"] == "particle-qwen4-opencode:64k"
+
+
+def test_upstream_client_ca_precedence(monkeypatch):
+    """Use a configured bundle only for HTTPS without HTTPX trust overrides."""
+    client = Mock()
+    context = Mock()
+    monkeypatch.setattr(httpx, "AsyncClient", client)
+    monkeypatch.setattr(ssl, "create_default_context", context)
+    for key in ("SSL_CERT_FILE", "SSL_CERT_DIR", "REQUESTS_CA_BUNDLE"):
+        monkeypatch.delenv(key, raising=False)
+    url = "https://example.test"
+    _upstream_client(url)
+    client.assert_called_with(timeout=180.0)
+    monkeypatch.setenv("REQUESTS_CA_BUNDLE", "trusted.pem")
+    _upstream_client("http://localhost")
+    client.assert_called_with(timeout=180.0)
+    for key in ("SSL_CERT_FILE", "SSL_CERT_DIR"):
+        monkeypatch.setenv(key, "explicit")
+        _upstream_client(url)
+        client.assert_called_with(timeout=180.0)
+        monkeypatch.delenv(key)
+    context.assert_not_called()
+    _upstream_client(url)
+    context.assert_called_once()
+    context.return_value.load_verify_locations.assert_called_once_with(cafile="trusted.pem")
+    client.assert_called_with(timeout=180.0, verify=context.return_value)
+
+
+def test_harvest_aha_from_store_tags_reviewed_once(tmp_path):
+    from rl_harness_proxy.cli import harvest_aha_from_store
+    from rl_harness_proxy.store import ProxyStore
+
+    store = ProxyStore(tmp_path / "router.db")
+    store.insert_trajectory(
+        session_id="s-aha",
+        harness_id="opencode",
+        bucket_id="opencode:tool_orch",
+        provider="openrouter",
+        model_used="m",
+        messages_json=json.dumps([
+            {"role": "user", "content": "Never mutate cached prefix in opencode-dcp; the real goal is preserving KV prefix cache."}
+        ]),
+        response_json=json.dumps({"role": "assistant", "content": "ok"}),
+        reasoning_chars=0,
+        has_valid_reasoning=False,
+        tool_call_count=0,
+        tokens_in=10,
+        tokens_out=2,
+        cost_usd=0.0,
+        is_streamed=False,
+        tool_valid=True,
+        terms_eligible=True,
+    )
+    ledger = tmp_path / "aha_prompts.md"
+    res1 = harvest_aha_from_store(store, ledger_path=ledger, limit=10)
+    assert res1 == {"scanned": 1, "captured": 1}
+    assert "rollout:opencode" in ledger.read_text(encoding="utf-8")
+    res2 = harvest_aha_from_store(store, ledger_path=ledger, limit=10)
+    assert res2 == {"scanned": 0, "captured": 0}

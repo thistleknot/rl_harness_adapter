@@ -200,6 +200,8 @@ def run_qlora_kl_training(
     lr: float = 2e-4,
     epochs: int = 1,
     max_length: int = 4096,
+    warmup_frac: float = 0.13,
+    min_lr_ratio: float = 0.08,
 ) -> Path:
     """Run 4-bit QLoRA training on Turing (fp16 compute) with frozen-base KL anchor.
 
@@ -230,8 +232,15 @@ def run_qlora_kl_training(
         )
         model = get_peft_model(base_model, lora_cfg)
 
+    from rl_harness_proxy.phi_schedule import phi_lr_multiplier
+
     samples = [json.loads(line) for line in Path(batch_jsonl).read_text(encoding="utf-8").splitlines() if line.strip()]
     optimizer = PagedAdamW8bit(model.parameters(), lr=lr)
+    total_steps = max(1, epochs * len(samples))
+    scheduler = torch.optim.lr_scheduler.LambdaLR(
+        optimizer,
+        lr_lambda=lambda s: phi_lr_multiplier(s, total_steps, warmup_frac=warmup_frac, min_ratio=min_lr_ratio),
+    )
     model.train()
 
     for epoch in range(epochs):
@@ -263,6 +272,7 @@ def run_qlora_kl_training(
             optimizer.zero_grad()
             loss.backward()
             optimizer.step()
+            scheduler.step()
             print(f"[train] epoch={epoch} step={step} ce={float(ce_loss):.4f} kl={float(kl_loss):.4f}", flush=True)
 
     model.save_pretrained(str(out))
@@ -350,6 +360,8 @@ def run_hybrid_grpo_training(
     vram_target_gb: float = 6.0,
     vram_ceiling_gb: float = 14.0,
     allow_cpu_fallback: bool = True,
+    warmup_frac: float = 0.13,
+    min_lr_ratio: float = 0.08,
 ) -> Path:
     """Run 4-bit QLoRA (or CPU fallback) hybrid off-policy/on-policy GRPO with Schulman k3 KL anchor."""
     import gc
@@ -405,7 +417,14 @@ def run_hybrid_grpo_training(
         )
         model = get_peft_model(base_model, lora_cfg)
 
+    from rl_harness_proxy.phi_schedule import phi_lr_multiplier
+
     optimizer = _make_optimizer(model, lr, device)
+    total_steps = max(1, epochs * len(groups))
+    scheduler = torch.optim.lr_scheduler.LambdaLR(
+        optimizer,
+        lr_lambda=lambda s: phi_lr_multiplier(s, total_steps, warmup_frac=warmup_frac, min_ratio=min_lr_ratio),
+    )
     model.train()
 
     for epoch in range(epochs):
@@ -463,6 +482,7 @@ def run_hybrid_grpo_training(
             if active > 0:
                 torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
                 optimizer.step()
+            scheduler.step()
             torch.cuda.empty_cache()
 
     model.save_pretrained(str(out))
@@ -605,7 +625,14 @@ def run_contrastive_training(
         )
         model = get_peft_model(base_model, lora_cfg)
 
+    from rl_harness_proxy.phi_schedule import phi_lr_multiplier
+
     optimizer = _make_optimizer(model, lr, device)
+    total_steps = max(1, epochs * len(groups))
+    scheduler = torch.optim.lr_scheduler.LambdaLR(
+        optimizer,
+        lr_lambda=lambda s: phi_lr_multiplier(s, total_steps, warmup_frac=warmup_frac, min_ratio=min_lr_ratio),
+    )
     model.train()
 
     def _completion_logps(item: dict[str, Any]) -> tuple[Any, Any] | None:

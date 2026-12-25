@@ -5,7 +5,9 @@ import json
 import logging
 import os
 import random
+import ssl
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any, AsyncIterator
 
 import httpx
@@ -18,6 +20,44 @@ from rl_harness_proxy.trace_filter import analyze_response_trace, extract_text_f
 
 
 logger = logging.getLogger("rl_harness_proxy")
+
+
+DEFAULT_NVIDIA_ENV_FILE = Path(r"C:\Users\user\Documents\dev\rl_v2\.env")
+
+
+def _resolve_nvidia_api_key(configured: str) -> str:
+    """Resolve NVIDIA API key from config, process env, or the hardcoded rl_v2 .env fallback."""
+    if configured:
+        return configured
+    env_val = os.environ.get("NVIDIA_APIKEY") or os.environ.get("NVIDIA_API_KEY")
+    if env_val:
+        return env_val
+    if DEFAULT_NVIDIA_ENV_FILE.is_file():
+        for line in DEFAULT_NVIDIA_ENV_FILE.read_text(encoding="utf-8", errors="replace").splitlines():
+            line = line.strip()
+            if not line or line.startswith("#") or "=" not in line:
+                continue
+            k, v = line.split("=", 1)
+            if k.strip() in ("NVIDIA_APIKEY", "NVIDIA_API_KEY"):
+                val = v.strip().strip('"').strip("'")
+                if val:
+                    return val
+    return ""
+
+
+def _upstream_client(url: str) -> httpx.AsyncClient:
+    """Honor an existing Requests CA bundle alongside default/certifi CAs for HTTPS."""
+    bundle = os.getenv("REQUESTS_CA_BUNDLE")
+    if (url.lower().startswith("https://") and bundle
+            and not os.getenv("SSL_CERT_FILE") and not os.getenv("SSL_CERT_DIR")):
+        try:
+            import certifi
+            ctx = ssl.create_default_context(cafile=certifi.where())
+        except ImportError:
+            ctx = ssl.create_default_context()
+        ctx.load_verify_locations(cafile=bundle)
+        return httpx.AsyncClient(timeout=180.0, verify=ctx)
+    return httpx.AsyncClient(timeout=180.0)
 
 
 @dataclass
@@ -33,6 +73,7 @@ class ProxyConfig:
     oracle_model_override: str = ""
     held_out_rate: float = 0.10
     default_harness: str = "opencode"
+    force_local: bool = False
 
 
 class OutcomePayload(BaseModel):
@@ -162,7 +203,7 @@ def create_app(config: ProxyConfig | None = None, store: ProxyStore | None = Non
         if not route:
             raise HTTPException(status_code=404, detail=f"No route configured for bucket {bucket_id}")
 
-        use_local = route.status == "active"
+        use_local = cfg.force_local or (route.status == "active")
         upstream_payload = dict(payload)
         if use_local:
             target_url = cfg.local_url
@@ -173,7 +214,7 @@ def create_app(config: ProxyConfig | None = None, store: ProxyStore | None = Non
         else:
             if route.oracle_provider == "nvidia" and cfg.openrouter_url == "https://openrouter.ai/api/v1/chat/completions":
                 target_url = cfg.nvidia_url
-                api_key = cfg.nvidia_api_key or os.environ.get("NVIDIA_APIKEY") or os.environ.get("NVIDIA_API_KEY") or ""
+                api_key = _resolve_nvidia_api_key(cfg.nvidia_api_key)
             else:
                 target_url = cfg.openrouter_url
                 api_key = cfg.openrouter_api_key or os.environ.get("OPENROUTER_API_KEY", "")
@@ -191,7 +232,7 @@ def create_app(config: ProxyConfig | None = None, store: ProxyStore | None = Non
         is_held_out = (not use_local) and (random.random() < cfg.held_out_rate)
 
         if not is_stream:
-            async with httpx.AsyncClient(timeout=180.0) as client:
+            async with _upstream_client(target_url) as client:
                 resp = await client.post(target_url, json=upstream_payload, headers=upstream_headers)
             if resp.status_code >= 400:
                 return JSONResponse(status_code=resp.status_code, content=resp.json())
@@ -235,7 +276,7 @@ def create_app(config: ProxyConfig | None = None, store: ProxyStore | None = Non
 
         async def _stream_and_log() -> AsyncIterator[bytes]:
             parsed_chunks: list[dict[str, Any]] = []
-            async with httpx.AsyncClient(timeout=180.0) as client:
+            async with _upstream_client(target_url) as client:
                 async with client.stream("POST", target_url, json=upstream_payload, headers=upstream_headers) as resp:
                     if resp.status_code >= 400:
                         err_bytes = await resp.aread()
